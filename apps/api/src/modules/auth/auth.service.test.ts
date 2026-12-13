@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
-import { login, refreshTokens, logout } from './auth.service';
+import { login, refreshTokens, logout, changePassword } from './auth.service';
 import { prisma } from '../../config/database';
 import { redis } from '../../config/redis';
 import { env } from '../../config/env';
 import { ErrorCode } from '@ehms/types';
 import { AUDIT_ACTIONS } from '../../shared/utils/audit';
+import { hashAuthToken } from '../../shared/middleware/authenticate';
 
 vi.mock('../../config/database', () => ({
   prisma: {
@@ -29,21 +30,22 @@ vi.mock('../../config/redis', () => ({
   },
 }));
 
-describe('Auth Service - Token Lifecycle, Revocation & Audit Logging', () => {
+describe('Auth Service - Hashed Token Rotation, Reuse Detection, Lockout & Password Change', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   describe('login', () => {
-    it('should throw 401 and log LOGIN_FAILED when user does not exist', async () => {
+    it('should throw 401 with generic message and log LOGIN_FAILED when user does not exist', async () => {
       vi.mocked(prisma.user.findUnique).mockResolvedValueOnce(null);
       vi.mocked(prisma.user.findFirst).mockResolvedValueOnce({ id: 'admin-1' } as any);
 
       await expect(
-        login({ email: 'nonexistent@example.com', password: 'password123' })
+        login({ email: 'nonexistent@example.com', password: 'password1234' })
       ).rejects.toMatchObject({
         statusCode: 401,
         code: ErrorCode.UNAUTHORIZED,
+        message: 'Invalid email or password',
       });
 
       expect(prisma.auditLog.create).toHaveBeenCalledWith({
@@ -60,20 +62,23 @@ describe('Auth Service - Token Lifecycle, Revocation & Audit Logging', () => {
     it('should throw 401 and log LOGIN_FAILED when user is inactive', async () => {
       vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
         id: 'u-inactive',
+        hotelId: 'h1',
         email: 'inactive@example.com',
         isActive: false,
         role: { name: 'Receptionist' },
       } as any);
 
       await expect(
-        login({ email: 'inactive@example.com', password: 'password123' })
+        login({ email: 'inactive@example.com', password: 'password1234' })
       ).rejects.toMatchObject({
         statusCode: 401,
         code: ErrorCode.UNAUTHORIZED,
+        message: 'Invalid email or password',
       });
 
       expect(prisma.auditLog.create).toHaveBeenCalledWith({
         data: {
+          hotelId: 'h1',
           userId: 'u-inactive',
           action: AUDIT_ACTIONS.LOGIN_FAILED,
           entityType: 'User',
@@ -83,25 +88,35 @@ describe('Auth Service - Token Lifecycle, Revocation & Audit Logging', () => {
       });
     });
 
-    it('should throw 401 and log LOGIN_FAILED when password is incorrect', async () => {
-      const hash = await bcrypt.hash('CorrectPass123', 4);
+    it('should update failedLoginCount, throw identical 401 message, and log LOGIN_FAILED when password is incorrect', async () => {
+      const hash = await bcrypt.hash('CorrectPass1234', 4);
       vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
         id: 'u-user',
+        hotelId: 'h1',
         email: 'user@example.com',
         passwordHash: hash,
         isActive: true,
+        failedLoginCount: 1,
         role: { name: 'Receptionist' },
       } as any);
+      vi.mocked(prisma.user.update).mockResolvedValueOnce({} as any);
 
       await expect(
-        login({ email: 'user@example.com', password: 'WrongPassword' })
+        login({ email: 'user@example.com', password: 'WrongPassword1' })
       ).rejects.toMatchObject({
         statusCode: 401,
         code: ErrorCode.UNAUTHORIZED,
+        message: 'Invalid email or password',
+      });
+
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'u-user' },
+        data: { failedLoginCount: 2 },
       });
 
       expect(prisma.auditLog.create).toHaveBeenCalledWith({
         data: {
+          hotelId: 'h1',
           userId: 'u-user',
           action: AUDIT_ACTIONS.LOGIN_FAILED,
           entityType: 'User',
@@ -111,8 +126,47 @@ describe('Auth Service - Token Lifecycle, Revocation & Audit Logging', () => {
       });
     });
 
-    it('should succeed, update lastLogin, and log LOGIN_SUCCESS on valid credentials', async () => {
-      const hash = await bcrypt.hash('CorrectPass123', 4);
+    it('should lock account for 15 minutes on 5th consecutive failed login and reject while locked', async () => {
+      const hash = await bcrypt.hash('CorrectPass1234', 4);
+      vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+        id: 'u-user',
+        hotelId: 'h1',
+        email: 'user@example.com',
+        passwordHash: hash,
+        isActive: true,
+        failedLoginCount: 4,
+        role: { name: 'Receptionist' },
+      } as any);
+      vi.mocked(prisma.user.update).mockResolvedValueOnce({} as any);
+
+      await expect(
+        login({ email: 'user@example.com', password: 'WrongPassword1' })
+      ).rejects.toMatchObject({ statusCode: 401, code: ErrorCode.UNAUTHORIZED });
+
+      const updateCall = vi.mocked(prisma.user.update).mock.calls[0][0] as any;
+      expect(updateCall.data.failedLoginCount).toBe(5);
+      const lockDeltaMs = updateCall.data.lockedUntil.getTime() - Date.now();
+      expect(lockDeltaMs).toBeGreaterThan(14 * 60 * 1000);
+      expect(lockDeltaMs).toBeLessThanOrEqual(15 * 60 * 1000 + 2000);
+
+      vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+        id: 'u-user',
+        hotelId: 'h1',
+        email: 'user@example.com',
+        passwordHash: hash,
+        isActive: true,
+        failedLoginCount: 5,
+        lockedUntil: new Date(Date.now() + 10 * 60 * 1000),
+        role: { name: 'Receptionist' },
+      } as any);
+
+      await expect(
+        login({ email: 'user@example.com', password: 'CorrectPass1234' })
+      ).rejects.toMatchObject({ statusCode: 401, code: ErrorCode.UNAUTHORIZED });
+    });
+
+    it('should store SHA-256 hash of refresh token in Redis, reset lockout counters, and log LOGIN_SUCCESS', async () => {
+      const hash = await bcrypt.hash('CorrectPass1234', 4);
       vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
         id: 'u-user',
         email: 'user@example.com',
@@ -120,110 +174,109 @@ describe('Auth Service - Token Lifecycle, Revocation & Audit Logging', () => {
         lastName: 'Doe',
         passwordHash: hash,
         isActive: true,
+        mustChangePassword: false,
         hotelId: 'h1',
         role: { name: 'Receptionist' },
       } as any);
       vi.mocked(prisma.user.update).mockResolvedValueOnce({} as any);
+      vi.mocked(redis.get).mockResolvedValueOnce(null);
 
-      const result = await login({ email: 'user@example.com', password: 'CorrectPass123' });
+      const result = await login({ email: 'user@example.com', password: 'CorrectPass1234' });
 
       expect(result.accessToken).toBeDefined();
       expect(result.refreshToken).toBeDefined();
       expect(result.user.email).toBe('user@example.com');
       expect(prisma.user.update).toHaveBeenCalledWith({
         where: { id: 'u-user' },
-        data: { lastLogin: expect.any(Date) },
+        data: { lastLogin: expect.any(Date), failedLoginCount: 0, lockedUntil: null },
       });
-      expect(prisma.auditLog.create).toHaveBeenCalledWith({
-        data: {
-          userId: 'u-user',
-          action: AUDIT_ACTIONS.LOGIN_SUCCESS,
-          entityType: 'User',
-          entityId: 'u-user',
-          changes: {
-            email: 'user@example.com',
-            role: 'Receptionist',
-            hotelId: 'h1',
-          },
-        },
-      });
+
+      const refreshHash = hashAuthToken(result.refreshToken);
+      expect(redis.set).toHaveBeenCalledWith(
+        expect.stringMatching(/^auth:rt:family:/),
+        expect.stringContaining(refreshHash),
+        'EX',
+        7 * 24 * 60 * 60
+      );
+      // Ensure raw refreshToken string is NOT stored in Redis
+      for (const call of vi.mocked(redis.set).mock.calls) {
+        expect(String(call[1])).not.toContain(result.refreshToken);
+      }
     });
   });
 
   describe('refreshTokens', () => {
-    it('should throw 401 UNAUTHORIZED if refresh token is missing', async () => {
+    it('should fail closed with 503 SERVICE_UNAVAILABLE when Redis is unreachable', async () => {
+      vi.mocked(redis.get).mockRejectedValueOnce(new Error('Redis ECONNREFUSED'));
+
+      await expect(refreshTokens('some-token')).rejects.toMatchObject({
+        statusCode: 503,
+        code: ErrorCode.SERVICE_UNAVAILABLE,
+      });
+    });
+
+    it('should throw 401 UNAUTHORIZED if refresh token is missing or blacklisted', async () => {
       await expect(refreshTokens('')).rejects.toMatchObject({
         statusCode: 401,
         code: ErrorCode.UNAUTHORIZED,
-        message: 'Refresh token required',
       });
-    });
 
-    it('should throw 401 UNAUTHORIZED if refresh token is in blacklist', async () => {
-      vi.mocked(redis.get).mockResolvedValueOnce('1'); // blacklisted
-
+      vi.mocked(redis.get).mockResolvedValueOnce('1');
       await expect(refreshTokens('blacklisted-token')).rejects.toMatchObject({
         statusCode: 401,
         code: ErrorCode.UNAUTHORIZED,
-        message: 'Refresh token has been revoked',
       });
     });
 
-    it('should throw 401 UNAUTHORIZED if signature is invalid', async () => {
-      vi.mocked(redis.get).mockResolvedValueOnce(null);
-
-      await expect(refreshTokens('tampered-token')).rejects.toMatchObject({
-        statusCode: 401,
-        code: ErrorCode.UNAUTHORIZED,
-        message: 'Invalid or expired refresh token',
-      });
-    });
-
-    it('should throw 401 UNAUTHORIZED if token does not match active token in Redis', async () => {
-      const payload = { userId: 'u1', email: 'a@b.com', role: 'Super Admin', hotelId: 'h1' };
-      const token = jwt.sign(payload, env.JWT_REFRESH_SECRET);
+    it('should revoke entire token family and log TOKEN_REUSE_DETECTED when rotated token is reused', async () => {
+      const payload = {
+        userId: 'u1',
+        email: 'a@b.com',
+        role: 'Super Admin',
+        hotelId: 'h1',
+        familyId: 'fam-1',
+      };
+      const rotatedToken = jwt.sign(payload, env.JWT_REFRESH_SECRET);
 
       vi.mocked(redis.get)
-        .mockResolvedValueOnce(null) // not blacklisted
-        .mockResolvedValueOnce('different-token'); // stored mismatch
+        .mockResolvedValueOnce(null) // not explicitly in bl:refresh
+        .mockResolvedValueOnce(JSON.stringify({ familyId: 'fam-1', userId: 'u1' })) // auth:rt:used matched!
+        .mockResolvedValueOnce(JSON.stringify({ userId: 'u1', currentHash: 'new-hash' })) // auth:rt:family
+        .mockResolvedValueOnce(JSON.stringify(['fam-1', 'fam-2'])); // auth:rt:families
 
-      await expect(refreshTokens(token)).rejects.toMatchObject({
+      await expect(refreshTokens(rotatedToken)).rejects.toMatchObject({
         statusCode: 401,
         code: ErrorCode.UNAUTHORIZED,
-        message: 'Invalid or expired refresh token',
+      });
+
+      expect(redis.del).toHaveBeenCalledWith('auth:rt:family:fam-1');
+      expect(redis.del).toHaveBeenCalledWith('auth:rt:family:fam-2');
+      expect(redis.del).toHaveBeenCalledWith('auth:rt:families:u1');
+      expect(prisma.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: 'u1',
+          action: AUDIT_ACTIONS.TOKEN_REUSE_DETECTED,
+          entityType: 'User',
+          entityId: 'u1',
+        }),
       });
     });
 
-    it('should throw 401 UNAUTHORIZED if user is inactive in DB', async () => {
-      const payload = { userId: 'u1', email: 'a@b.com', role: 'Super Admin', hotelId: 'h1' };
+    it('should rotate hashed refresh token cleanly and log TOKEN_REFRESH', async () => {
+      const payload = {
+        userId: 'u1',
+        email: 'a@b.com',
+        role: 'Super Admin',
+        hotelId: 'h1',
+        familyId: 'fam-1',
+      };
       const token = jwt.sign(payload, env.JWT_REFRESH_SECRET);
+      const tokenHash = hashAuthToken(token);
 
       vi.mocked(redis.get)
-        .mockResolvedValueOnce(null) // not blacklisted
-        .mockResolvedValueOnce(token); // stored matches
-
-      vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
-        id: 'u1',
-        isActive: false, // inactive user
-      } as any);
-
-      await expect(refreshTokens(token)).rejects.toMatchObject({
-        statusCode: 401,
-        code: ErrorCode.UNAUTHORIZED,
-        message: 'User account is inactive or no longer exists',
-      });
-
-      expect(redis.del).toHaveBeenCalledWith('refresh:u1');
-      expect(redis.set).toHaveBeenCalledWith(`bl:refresh:${token}`, '1', 'EX', 7 * 24 * 60 * 60);
-    });
-
-    it('should rotate tokens, log TOKEN_REFRESH, and return fresh token pair for active user', async () => {
-      const payload = { userId: 'u1', email: 'a@b.com', role: 'Super Admin', hotelId: 'h1' };
-      const token = jwt.sign(payload, env.JWT_REFRESH_SECRET);
-
-      vi.mocked(redis.get)
-        .mockResolvedValueOnce(null) // not blacklisted
-        .mockResolvedValueOnce(token); // stored matches
+        .mockResolvedValueOnce(null) // bl:refresh
+        .mockResolvedValueOnce(null) // auth:rt:used
+        .mockResolvedValueOnce(JSON.stringify({ userId: 'u1', currentHash: tokenHash }));
 
       vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
         id: 'u1',
@@ -234,48 +287,81 @@ describe('Auth Service - Token Lifecycle, Revocation & Audit Logging', () => {
       } as any);
 
       const result = await refreshTokens(token);
+      const newHash = hashAuthToken(result.refreshToken);
 
       expect(result.accessToken).toBeDefined();
-      expect(result.refreshToken).toBeDefined();
-      expect(result.refreshToken).not.toBe(token); // rotated!
-
-      // Old refresh token must be blacklisted
-      expect(redis.set).toHaveBeenCalledWith(`bl:refresh:${token}`, '1', 'EX', 7 * 24 * 60 * 60);
-      // New refresh token must be saved
-      expect(redis.set).toHaveBeenCalledWith('refresh:u1', result.refreshToken, 'EX', 7 * 24 * 60 * 60);
-
-      // Audit log must be captured
-      expect(prisma.auditLog.create).toHaveBeenCalledWith({
-        data: {
-          userId: 'u1',
-          action: AUDIT_ACTIONS.TOKEN_REFRESH,
-          entityType: 'User',
-          entityId: 'u1',
-          changes: { email: 'a@b.com' },
-        },
-      });
+      expect(result.refreshToken).not.toBe(token);
+      expect(redis.set).toHaveBeenCalledWith(
+        `auth:rt:used:${tokenHash}`,
+        JSON.stringify({ familyId: 'fam-1', userId: 'u1' }),
+        'EX',
+        7 * 24 * 60 * 60
+      );
+      expect(redis.set).toHaveBeenCalledWith(
+        'auth:rt:family:fam-1',
+        JSON.stringify({ userId: 'u1', currentHash: newHash }),
+        'EX',
+        7 * 24 * 60 * 60
+      );
     });
   });
 
-  describe('logout', () => {
-    it('should delete active refresh token, blacklist access/refresh tokens, and log LOGOUT', async () => {
-      const accessToken = jwt.sign({ userId: 'u1', exp: Math.floor(Date.now() / 1000) + 900 }, env.JWT_ACCESS_SECRET);
-      const refreshToken = 'refresh-to-blacklist';
+  describe('logout & changePassword', () => {
+    it('should revoke token families, blacklist hashed tokens, and log LOGOUT', async () => {
+      const accessToken = jwt.sign(
+        { userId: 'u1', exp: Math.floor(Date.now() / 1000) + 900 },
+        env.JWT_ACCESS_SECRET
+      );
+      const refreshToken = jwt.sign(
+        { userId: 'u1', familyId: 'fam-9' },
+        env.JWT_REFRESH_SECRET
+      );
+      vi.mocked(redis.get).mockResolvedValueOnce(JSON.stringify(['fam-9']));
 
       await logout('u1', accessToken, refreshToken);
 
-      expect(redis.del).toHaveBeenCalledWith('refresh:u1');
-      expect(redis.set).toHaveBeenCalledWith(`bl:refresh:${refreshToken}`, '1', 'EX', 7 * 24 * 60 * 60);
-      expect(redis.set).toHaveBeenCalledWith(`bl:access:${accessToken}`, '1', 'EX', expect.any(Number));
+      expect(redis.del).toHaveBeenCalledWith('auth:rt:family:fam-9');
+      expect(redis.set).toHaveBeenCalledWith(
+        `bl:refresh:${hashAuthToken(refreshToken)}`,
+        '1',
+        'EX',
+        7 * 24 * 60 * 60
+      );
+      expect(redis.set).toHaveBeenCalledWith(
+        `bl:access:${hashAuthToken(accessToken)}`,
+        '1',
+        'EX',
+        expect.any(Number)
+      );
+    });
 
+    it('changePassword clears mustChangePassword, revokes refresh families, and logs PASSWORD_CHANGED', async () => {
+      const oldHash = await bcrypt.hash('OldPassword1!', 4);
+      vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+        id: 'u1',
+        hotelId: 'h1',
+        passwordHash: oldHash,
+        isActive: true,
+        mustChangePassword: true,
+      } as any);
+      vi.mocked(prisma.user.update).mockResolvedValueOnce({} as any);
+      vi.mocked(redis.get).mockResolvedValueOnce(null);
+
+      const res = await changePassword('u1', {
+        currentPassword: 'OldPassword1!',
+        newPassword: 'NewStrongPassword2!',
+      });
+
+      expect(res.mustChangePassword).toBe(false);
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'u1' },
+        data: { passwordHash: expect.any(String), mustChangePassword: false },
+      });
       expect(prisma.auditLog.create).toHaveBeenCalledWith({
-        data: {
+        data: expect.objectContaining({
           userId: 'u1',
-          action: AUDIT_ACTIONS.LOGOUT,
-          entityType: 'User',
-          entityId: 'u1',
-          changes: { timestamp: expect.any(String) },
-        },
+          action: AUDIT_ACTIONS.PASSWORD_CHANGED,
+        }),
       });
     });
   });

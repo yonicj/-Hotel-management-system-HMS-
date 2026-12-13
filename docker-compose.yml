@@ -57,6 +57,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       PORT: ${PORT:-4000}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
       CLIENT_URL: ${CLIENT_URL:-http://localhost:3000}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-hms_super_secret_access_jwt_key_2026_dev_secure}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-hms_super_secret_refresh_jwt_key_2026_dev_secure}
@@ -74,6 +75,11 @@ services:
       dockerfile: infrastructure/docker/web.Dockerfile
     container_name: ${WEB_CONTAINER_NAME:-ehms-web}
     restart: unless-stopped
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: ${WEB_PORT:-3000}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api}
+      NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost:4000}
     ports:
       - '${WEB_PORT:-3000}:3000'
     depends_on:

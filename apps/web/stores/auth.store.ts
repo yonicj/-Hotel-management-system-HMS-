@@ -9,93 +9,32 @@ export interface AuthUser {
   role: string;
   permissions: string[];
   hotelId?: string;
+  mustChangePassword?: boolean;
 }
 
 interface AuthStore {
   user: AuthUser | null;
   token: string | null;
-  refreshToken: string | null;
-  setAuth: (user: AuthUser, token: string, refreshToken?: string | null) => void;
-  setTokens: (token: string, refreshToken?: string | null) => void;
+  setAuth: (user: AuthUser, token: string) => void;
+  setTokens: (token: string) => void;
   logout: () => void;
 }
 
-const getStoredToken = () => {
-  if (typeof window === 'undefined') return null;
-  try {
-    return localStorage.getItem('accessToken');
-  } catch {
-    return null;
-  }
-};
-
-const getStoredRefreshToken = () => {
-  if (typeof window === 'undefined') return null;
-  try {
-    return localStorage.getItem('refreshToken');
-  } catch {
-    return null;
-  }
-};
-
-const getStoredUser = (): AuthUser | null => {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem('user');
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-};
-
+/**
+ * In-memory authentication store:
+ * Access tokens are held exclusively in memory and never persisted to localStorage.
+ * Refresh tokens travel strictly in httpOnly cookies managed by the API.
+ */
 export const useAuthStore = create<AuthStore>((set) => ({
-  user: getStoredUser(),
-  token: getStoredToken(),
-  refreshToken: getStoredRefreshToken(),
-  setAuth: (user, token, refreshToken = null) => {
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('user', JSON.stringify(user));
-        localStorage.setItem('accessToken', token);
-        if (refreshToken) {
-          localStorage.setItem('refreshToken', refreshToken);
-        }
-      } catch (e) {
-        console.error('Failed to save auth to localStorage', e);
-      }
-    }
-    set((state) => ({
-      user,
-      token,
-      refreshToken: refreshToken ?? state.refreshToken,
-    }));
+  user: null,
+  token: null,
+  setAuth: (user, token) => {
+    set({ user, token });
   },
-  setTokens: (token, refreshToken) => {
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('accessToken', token);
-        if (refreshToken) {
-          localStorage.setItem('refreshToken', refreshToken);
-        }
-      } catch (e) {
-        console.error('Failed to save tokens to localStorage', e);
-      }
-    }
-    set((state) => ({
-      token,
-      refreshToken: refreshToken !== undefined ? refreshToken : state.refreshToken,
-    }));
+  setTokens: (token) => {
+    set({ token });
   },
   logout: () => {
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem('user');
-        localStorage.removeItem('accessToken');
-        localStorage.removeItem('refreshToken');
-      } catch (e) {
-        console.error('Failed to clear auth from localStorage', e);
-      }
-    }
-    set({ user: null, token: null, refreshToken: null });
+    set({ user: null, token: null });
   },
 }));

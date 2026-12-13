@@ -68,3 +68,32 @@ export function authorize(permissionOrResource: Permission | string, action?: st
     }
   };
 }
+
+/**
+ * Role-name guard middleware for endpoints restricted to specific roles
+ * regardless of broad permission grants.
+ */
+export function requireRoles(...allowedRoles: string[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      return next(new AppError('Authentication required', 401, ErrorCode.UNAUTHORIZED));
+    }
+
+    const { role } = req.user;
+    const isAllowed =
+      allowedRoles.includes(role) ||
+      (allowedRoles.includes(ROLES.SUPER_ADMIN) && (role === 'SUPER_ADMIN' || role === 'admin'));
+
+    if (!isAllowed) {
+      return next(
+        new AppError(
+          `Forbidden: requires role ${allowedRoles.join(' or ')}`,
+          403,
+          ErrorCode.FORBIDDEN
+        )
+      );
+    }
+
+    next();
+  };
+}

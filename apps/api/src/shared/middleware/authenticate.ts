@@ -1,15 +1,19 @@
+import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import { ErrorCode } from '@ehms/types';
 import { env } from '../../config/env';
 import { redis } from '../../config/redis';
+import { prisma } from '../../config/database';
 import { AppError } from '../utils/app-error';
-import { ErrorCode } from '@ehms/types';
 
 export interface JwtPayload {
   userId: string;
   email: string;
   role: string;
   hotelId: string;
+  familyId?: string;
+  jti?: string;
   exp?: number;
 }
 
@@ -23,6 +27,52 @@ declare global {
   }
 }
 
+export function hashAuthToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+const PASSWORD_CHANGE_EXEMPT_SUFFIXES = [
+  '/api/auth/change-password',
+  '/api/auth/me',
+  '/api/auth/logout',
+];
+
+function isPasswordChangeExemptRoute(req: Request): boolean {
+  const fullPath = `${req.baseUrl || ''}${req.path || ''}`.replace(/\/+$/, '');
+  const rawPath = (req.originalUrl || '').split('?')[0].replace(/\/+$/, '');
+  const candidate = fullPath || rawPath;
+  return PASSWORD_CHANGE_EXEMPT_SUFFIXES.some(
+    (suffix) => candidate === suffix || candidate.endsWith(suffix)
+  );
+}
+
+export async function verifyAccessToken(token: string): Promise<JwtPayload> {
+  // Fail closed with 503 if Redis is unreachable for revocation checks
+  let isRevoked: string | null;
+  try {
+    isRevoked = await redis.get(`bl:access:${hashAuthToken(token)}`);
+  } catch {
+    throw new AppError(
+      'Authentication service temporarily unavailable',
+      503,
+      ErrorCode.SERVICE_UNAVAILABLE
+    );
+  }
+
+  if (isRevoked) {
+    throw new AppError('Token has been revoked', 401, ErrorCode.UNAUTHORIZED);
+  }
+
+  try {
+    return jwt.verify(token, env.JWT_ACCESS_SECRET) as JwtPayload;
+  } catch (err: any) {
+    if (err instanceof AppError) {
+      throw err;
+    }
+    throw new AppError('Invalid or expired token', 401, ErrorCode.UNAUTHORIZED);
+  }
+}
+
 export async function authenticate(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
 
@@ -33,20 +83,32 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
   const token = authHeader.split(' ')[1];
 
   try {
-    // Check if access token is blacklisted/revoked
-    try {
-      const isRevoked = await redis.get(`bl:access:${token}`);
-      if (isRevoked) {
-        return next(new AppError('Token has been revoked', 401, ErrorCode.UNAUTHORIZED));
-      }
-    } catch (redisErr) {
-      // Non-fatal if Redis connection error, log and continue verification
-      console.error('Redis token revocation check error:', redisErr);
+    const payload = await verifyAccessToken(token);
+
+    const dbUser = await prisma.user.findUnique({
+      where: { id: payload.userId },
+      select: { isActive: true, mustChangePassword: true },
+    });
+
+    if (!dbUser || !dbUser.isActive) {
+      return next(
+        new AppError('User account is inactive or no longer exists', 401, ErrorCode.UNAUTHORIZED)
+      );
     }
 
-    const payload = jwt.verify(token, env.JWT_ACCESS_SECRET) as JwtPayload;
     req.user = payload;
     req.token = token;
+
+    if (dbUser.mustChangePassword && !isPasswordChangeExemptRoute(req)) {
+      return next(
+        new AppError(
+          'Password change is required before accessing this resource',
+          403,
+          ErrorCode.PASSWORD_CHANGE_REQUIRED
+        )
+      );
+    }
+
     next();
   } catch (err: any) {
     if (err instanceof AppError) {

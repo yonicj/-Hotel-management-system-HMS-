@@ -1,40 +1,10 @@
 import { test, expect } from '@playwright/test';
 
-// Import initialized prisma instance from backend
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { prisma } = require('../../apps/api/dist/config/database');
-
 test.describe('Phase 3 End-to-End Browser Verification: Hotel Setup & Guest Management', () => {
   const testPhone = '+251911776655';
   const testIdNumber = 'FAYDA-88776655';
   const testGuestFirst = 'Derartu';
   const testGuestLast = 'Tulu';
-
-  test.beforeAll(async () => {
-    try {
-      if (prisma?.room) {
-        await prisma.room.deleteMany({ where: { roomNumber: '301' } });
-        await prisma.floor.deleteMany({ where: { floorNumber: 3 } });
-        await prisma.roomType.deleteMany({ where: { name: 'Executive Panorama Suite' } });
-        await prisma.guest.deleteMany({ where: { phone: testPhone } });
-      }
-    } catch (e) {
-      console.warn('Prisma beforeAll cleanup warning:', e);
-    }
-  });
-
-  test.afterAll(async () => {
-    try {
-      if (prisma?.room) {
-        await prisma.room.deleteMany({ where: { roomNumber: '301' } });
-        await prisma.floor.deleteMany({ where: { floorNumber: 3 } });
-        await prisma.roomType.deleteMany({ where: { name: 'Executive Panorama Suite' } });
-        await prisma.guest.deleteMany({ where: { phone: testPhone } });
-      }
-    } catch (e) {
-      console.warn('Prisma afterAll cleanup warning:', e);
-    }
-  });
 
   test('Flow 1: Hotel Manager logs in, creates a Floor, Room Type, and Room 301 (AVAILABLE)', async ({
     page,

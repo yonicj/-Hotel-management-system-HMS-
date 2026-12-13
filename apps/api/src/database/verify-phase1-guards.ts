@@ -103,7 +103,10 @@ export async function verifyPhase1DatabaseGuards(): Promise<TestResult[]> {
   } catch (err: any) {
     overlapBlocked = true;
     overlapErrorCode = err?.meta?.code || (err.message.includes('23P01') ? '23P01' : '');
-    if (err.message.includes('no_overlapping_reservations')) {
+    if (
+      err.message.includes('reservations_no_room_overlap') ||
+      err.message.includes('no_overlapping_reservations')
+    ) {
       overlapErrorCode = '23P01';
     }
   }

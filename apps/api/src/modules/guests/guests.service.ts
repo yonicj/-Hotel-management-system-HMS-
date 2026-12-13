@@ -4,21 +4,41 @@ import { ErrorCode } from '@ehms/types';
 import { CreateGuestInput, UpdateGuestInput } from './guests.schema';
 import { parsePaginationParams, buildPaginationMeta, getSkip } from '@ehms/utils';
 
-export async function getGuests(search: string | undefined, rawPage: unknown, rawLimit: unknown) {
+function buildGuestHotelScope(hotelId: string) {
+  return {
+    OR: [
+      { reservationGuests: { some: { reservation: { hotelId } } } },
+      { reservationGuests: { none: {} } },
+    ],
+  };
+}
+
+export async function getGuests(
+  hotelId: string,
+  search: string | undefined,
+  rawPage: unknown,
+  rawLimit: unknown
+) {
   const { page, limit } = parsePaginationParams(rawPage, rawLimit);
   const skip = getSkip(page, limit);
 
+  const hotelScope = buildGuestHotelScope(hotelId);
   const where: any = search
     ? {
-        OR: [
-          { firstName: { contains: search, mode: 'insensitive' } },
-          { lastName: { contains: search, mode: 'insensitive' } },
-          { email: { contains: search, mode: 'insensitive' } },
-          { phone: { contains: search } },
-          { idNumber: { contains: search, mode: 'insensitive' } },
+        AND: [
+          hotelScope,
+          {
+            OR: [
+              { firstName: { contains: search, mode: 'insensitive' } },
+              { lastName: { contains: search, mode: 'insensitive' } },
+              { email: { contains: search, mode: 'insensitive' } },
+              { phone: { contains: search } },
+              { idNumber: { contains: search, mode: 'insensitive' } },
+            ],
+          },
         ],
       }
-    : {};
+    : hotelScope;
 
   const [guests, total] = await Promise.all([
     prisma.guest.findMany({ where, skip, take: limit, orderBy: { createdAt: 'desc' } }),
@@ -28,11 +48,14 @@ export async function getGuests(search: string | undefined, rawPage: unknown, ra
   return { guests, pagination: buildPaginationMeta(page, limit, total) };
 }
 
-export async function getGuestById(id: string) {
-  const guest = await prisma.guest.findUnique({
-    where: { id },
+export async function getGuestById(id: string, hotelId: string) {
+  const guest = await prisma.guest.findFirst({
+    where: {
+      AND: [{ id }, buildGuestHotelScope(hotelId)],
+    },
     include: {
       reservationGuests: {
+        where: { reservation: { hotelId } },
         include: {
           reservation: {
             include: {
@@ -62,8 +85,8 @@ export async function createGuest(input: CreateGuestInput) {
   return prisma.guest.create({ data });
 }
 
-export async function updateGuest(id: string, input: UpdateGuestInput) {
-  const current = await getGuestById(id);
+export async function updateGuest(id: string, input: UpdateGuestInput, hotelId: string) {
+  const current = await getGuestById(id, hotelId);
   const email = input.email !== undefined ? (input.email?.trim() || null) : undefined;
   if (email && email !== current.email) {
     const exists = await prisma.guest.findUnique({ where: { email } });
@@ -79,10 +102,10 @@ export async function updateGuest(id: string, input: UpdateGuestInput) {
   return prisma.guest.update({ where: { id }, data });
 }
 
-export async function getGuestReservations(guestId: string) {
-  await getGuestById(guestId);
+export async function getGuestReservations(guestId: string, hotelId: string) {
+  await getGuestById(guestId, hotelId);
   return prisma.reservation.findMany({
-    where: { reservationGuests: { some: { guestId } } },
+    where: { hotelId, reservationGuests: { some: { guestId } } },
     include: { room: true, roomType: true },
     orderBy: { checkInDate: 'desc' },
   });

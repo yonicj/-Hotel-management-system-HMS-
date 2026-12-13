@@ -9,7 +9,7 @@ export async function createRatePlan(req: Request, res: Response, next: NextFunc
   try { sendCreated(res, await service.createRatePlan(req.user!.hotelId, req.body), 'Rate plan created'); } catch (e) { next(e); }
 }
 export async function updateRatePlan(req: Request, res: Response, next: NextFunction) {
-  try { sendSuccess(res, await service.updateRatePlan(req.params.id, req.body), 'Rate plan updated'); } catch (e) { next(e); }
+  try { sendSuccess(res, await service.updateRatePlan(req.params.id, req.user!.hotelId, req.body), 'Rate plan updated'); } catch (e) { next(e); }
 }
 export async function computeRate(req: Request, res: Response, next: NextFunction) {
   try {
@@ -17,6 +17,6 @@ export async function computeRate(req: Request, res: Response, next: NextFunctio
     const roomTypeId = q.room_type_id || q.roomTypeId;
     const checkIn = q.check_in || q.checkInDate || q.checkIn;
     const checkOut = q.check_out || q.checkOutDate || q.checkOut;
-    sendSuccess(res, await service.computeRate(roomTypeId, checkIn, checkOut));
+    sendSuccess(res, await service.computeRate(roomTypeId, checkIn, checkOut, undefined, req.user!.hotelId));
   } catch (e) { next(e); }
 }

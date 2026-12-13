@@ -60,7 +60,7 @@ describe('errorHandler middleware', () => {
   it('should map PostgreSQL 23P01 exclusion violation to 409 ROOM_UNAVAILABLE', () => {
     const res = mockResponse();
     const pgError = {
-      message: 'conflicting key value violates exclusion constraint "no_overlapping_reservations"',
+      message: 'conflicting key value violates exclusion constraint "reservations_no_room_overlap"',
       meta: { code: '23P01' },
     };
 
@@ -147,19 +147,57 @@ describe('errorHandler middleware', () => {
     });
   });
 
-  it('should map unexpected error to 500 INTERNAL_ERROR', () => {
-    const res = mockResponse();
-    const rawError = new Error('Database connection drop');
+  it('should map unexpected error to 500 INTERNAL_ERROR without leaking stack trace or DB message in production', () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const res = mockResponse();
+      const rawError = new Error('SELECT * FROM users failed: connection dropped');
 
-    errorHandler(rawError, {} as Request, res, next);
+      errorHandler(rawError, {} as Request, res, next);
 
-    expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith({
-      error: {
-        code: ErrorCode.INTERNAL_ERROR,
-        message: 'Internal server error',
-        details: null,
-      },
-    });
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.json).toHaveBeenCalledWith({
+        error: {
+          code: ErrorCode.INTERNAL_ERROR,
+          message: 'Internal server error',
+          details: null,
+        },
+      });
+      const payload = JSON.stringify(res.json.mock.calls[0][0]);
+      expect(payload).not.toContain('SELECT * FROM');
+      expect(payload).not.toContain('connection dropped');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  it('should map Prisma P2003, P2025, and constraint-name-only reservations_no_room_overlap errors cleanly', () => {
+    const resP2003 = mockResponse();
+    errorHandler({ code: 'P2003', meta: { field_name: 'room_id' } }, {} as Request, resP2003, next);
+    expect(resP2003.status).toHaveBeenCalledWith(409);
+    expect(resP2003.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.objectContaining({ code: ErrorCode.CONFLICT }) })
+    );
+
+    const resP2025 = mockResponse();
+    errorHandler({ code: 'P2025', meta: { cause: 'Record to update not found.' } }, {} as Request, resP2025, next);
+    expect(resP2025.status).toHaveBeenCalledWith(404);
+    expect(resP2025.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.objectContaining({ code: ErrorCode.NOT_FOUND }) })
+    );
+
+    // Unknown error wrapper mentioning constraint name only (no pgCode)
+    const resOverlapMsg = mockResponse();
+    errorHandler(
+      new Error('Error occurred during query execution: violates constraint "reservations_no_room_overlap"'),
+      {} as Request,
+      resOverlapMsg,
+      next
+    );
+    expect(resOverlapMsg.status).toHaveBeenCalledWith(409);
+    expect(resOverlapMsg.json).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.objectContaining({ code: ErrorCode.ROOM_UNAVAILABLE }) })
+    );
   });
 });

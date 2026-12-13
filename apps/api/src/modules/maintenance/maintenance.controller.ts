@@ -4,7 +4,10 @@ import { sendSuccess, sendCreated } from '../../shared/utils/response';
 
 export async function getMaintenanceReports(req: Request, res: Response, next: NextFunction) {
   try {
-    sendSuccess(res, await service.getMaintenanceReports(req.query.roomId as string));
+    sendSuccess(
+      res,
+      await service.getMaintenanceReports(req.user!.hotelId, req.query.roomId as string)
+    );
   } catch (err) {
     next(err);
   }
@@ -12,7 +15,10 @@ export async function getMaintenanceReports(req: Request, res: Response, next: N
 
 export async function getMaintenanceReportById(req: Request, res: Response, next: NextFunction) {
   try {
-    sendSuccess(res, await service.getMaintenanceReportById(req.params.id));
+    sendSuccess(
+      res,
+      await service.getMaintenanceReportById(req.params.id, req.user!.hotelId)
+    );
   } catch (err) {
     next(err);
   }
@@ -22,7 +28,7 @@ export async function createMaintenanceReport(req: Request, res: Response, next:
   try {
     sendCreated(
       res,
-      await service.createMaintenanceReport(req.body, req.user!.userId),
+      await service.createMaintenanceReport(req.user!.hotelId, req.body, req.user!.userId),
       'Maintenance report created'
     );
   } catch (err) {
@@ -34,7 +40,12 @@ export async function updateMaintenanceStatus(req: Request, res: Response, next:
   try {
     sendSuccess(
       res,
-      await service.updateMaintenanceStatus(req.params.id, req.body.status, req.user!.userId),
+      await service.updateMaintenanceStatus(
+        req.params.id,
+        req.user!.hotelId,
+        req.body.status,
+        req.user!.userId
+      ),
       'Maintenance status updated'
     );
   } catch (err) {

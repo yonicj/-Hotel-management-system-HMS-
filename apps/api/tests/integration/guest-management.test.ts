@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import app from '../../src/app';
-import { prisma } from '../../src/config/database';
+import { ROLES } from '@ehms/config';
+import { createApp } from '../../src/app';
+import { resetTestData, seedTestBaseline, loginAs } from '../helpers';
+
+const app = createApp();
 
 describe('Guest Management Integration Flow (Register, Search, ID Record, Optional Email)', () => {
   let receptionistToken: string;
@@ -15,24 +18,14 @@ describe('Guest Management Integration Flow (Register, Search, ID Record, Option
   const guestEmail = `athlete.${uniqueSuffix}@athletics.org`;
 
   beforeAll(async () => {
-    // 1. Authenticate as Receptionist
-    const loginRes = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'receptionist@grandhotel.com', password: 'Admin@1234' });
-
-    expect(loginRes.status).toBe(200);
-    expect(loginRes.body.success).toBe(true);
-    receptionistToken = loginRes.body.data.accessToken;
+    await resetTestData();
+    await seedTestBaseline();
+    receptionistToken = await loginAs(ROLES.RECEPTIONIST);
     expect(receptionistToken).toBeDefined();
   });
 
   afterAll(async () => {
-    // Cleanup test guests
-    const ids = [guestNoEmailId1, guestNoEmailId2, guestWithEmailId].filter(Boolean);
-    if (ids.length > 0) {
-      await prisma.reservationGuest.deleteMany({ where: { guestId: { in: ids } } });
-      await prisma.guest.deleteMany({ where: { id: { in: ids } } });
-    }
+    await resetTestData();
   });
 
   it('Step 1: Receptionist registers a walk-in guest without an email address', async () => {

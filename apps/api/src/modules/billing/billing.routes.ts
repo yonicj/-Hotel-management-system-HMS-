@@ -4,7 +4,12 @@ import * as ctrl from './billing.controller';
 import { authenticate } from '../../shared/middleware/authenticate';
 import { authorize } from '../../shared/middleware/authorize';
 import { validate } from '../../shared/middleware/validate';
-import { addChargeSchema, addPaymentSchema } from './billing.schema';
+import {
+  addChargeSchema,
+  addPaymentSchema,
+  addRefundSchema,
+  closeFolioSchema,
+} from './billing.schema';
 
 const router = Router();
 router.use(authenticate);
@@ -14,6 +19,7 @@ router.get('/:id/invoice', authorize(PERMISSIONS.BILLING_READ), ctrl.getInvoice)
 router.post('/:id/charges', authorize(PERMISSIONS.BILLING_CREATE), validate(addChargeSchema), ctrl.addCharge);
 router.delete('/:id/charges/:chargeId', authorize(PERMISSIONS.BILLING_DELETE), ctrl.deleteCharge);
 router.post('/:id/payments', authorize(PERMISSIONS.BILLING_CREATE), validate(addPaymentSchema), ctrl.addPayment);
-router.post('/:id/close', authorize(PERMISSIONS.BILLING_UPDATE), ctrl.closeFolio);
+router.post('/:id/refunds', authorize(PERMISSIONS.BILLING_UPDATE), validate(addRefundSchema), ctrl.addRefund);
+router.post('/:id/close', authorize(PERMISSIONS.BILLING_UPDATE), validate(closeFolioSchema), ctrl.closeFolio);
 
 export default router;

@@ -7,32 +7,9 @@ const API_BASE_URL =
 export const apiClient = createApiClient({
   baseUrl: API_BASE_URL,
   withCredentials: true,
-  getAccessToken: () => {
-    const storeToken = useAuthStore.getState().token;
-    if (storeToken) return storeToken;
-    if (typeof window !== 'undefined') {
-      try {
-        return localStorage.getItem('accessToken');
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  },
-  getRefreshToken: () => {
-    const storeRefreshToken = useAuthStore.getState().refreshToken;
-    if (storeRefreshToken) return storeRefreshToken;
-    if (typeof window !== 'undefined') {
-      try {
-        return localStorage.getItem('refreshToken');
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  },
-  onTokensRefreshed: ({ accessToken, refreshToken }) => {
-    useAuthStore.getState().setTokens(accessToken, refreshToken);
+  getAccessToken: () => useAuthStore.getState().token,
+  onTokensRefreshed: ({ accessToken }) => {
+    useAuthStore.getState().setTokens(accessToken);
   },
   onAuthFailure: () => {
     useAuthStore.getState().logout();

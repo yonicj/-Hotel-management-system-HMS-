@@ -81,10 +81,12 @@ describe('createApiClient', () => {
       },
     });
 
-    // Mock global axios.post for the refresh call
+    // Mock global axios.post for the refresh call and capture credentials/CSRF headers
     const originalPost = axios.post;
-    vi.spyOn(axios, 'post').mockImplementation(async (url: string, data?: any) => {
+    let capturedRefreshOptions: any = null;
+    vi.spyOn(axios, 'post').mockImplementation(async (url: string, data?: any, configArg?: any) => {
       if (url.includes('/auth/refresh')) {
+        capturedRefreshOptions = configArg;
         return {
           data: {
             success: true,
@@ -100,7 +102,7 @@ describe('createApiClient', () => {
           config: {} as any,
         } as AxiosResponse;
       }
-      return originalPost(url, data);
+      return originalPost(url, data, configArg);
     });
 
     client.defaults.adapter = async (config) => {
@@ -140,6 +142,8 @@ describe('createApiClient', () => {
     expect(callCount).toBe(2);
     expect(res.status).toBe(200);
     expect(res.data.data.user).toBe('admin');
+    expect(capturedRefreshOptions?.withCredentials).toBe(true);
+    expect(capturedRefreshOptions?.headers?.['X-Requested-With']).toBe('XMLHttpRequest');
     expect(tokensRefreshedSpy).toHaveBeenCalledWith({
       accessToken: 'new-rotated-token-456',
       refreshToken: 'new-rotated-refresh-token-789',

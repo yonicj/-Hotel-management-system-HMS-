@@ -3,6 +3,7 @@ export * from './errors';
 export * from './auth';
 export * from './property';
 export * from './room';
+export * from './events';
 export * from './guest';
 export * from './reservation';
 export * from './stay';

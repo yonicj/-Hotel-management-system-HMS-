@@ -1,16 +1,25 @@
 import { prisma } from '../../config/database';
 import { AppError } from '../../shared/utils/app-error';
 import { ErrorCode } from '@ehms/types';
-import { emitRoomStatusUpdated } from '../../shared/events/room-status.events';
+import { createPostCommitEventDispatcher } from '../../shared/events/room-status.events';
 import { recordAuditLog, AUDIT_ACTIONS } from '../../shared/utils/audit';
+import {
+  activeReservationFilter,
+  sellableRoomFilter,
+} from '../../shared/utils/availability';
+import {
+  attachEffectiveStatus,
+  computeRoomEffectiveStatus,
+} from '../../shared/utils/effective-status';
 import { CreateRoomInput, UpdateRoomStatusInput } from './rooms.schema';
 
 export async function getRooms(hotelId: string) {
-  return prisma.room.findMany({
+  const rooms = await prisma.room.findMany({
     where: { hotelId },
     include: { roomType: true, floor: true },
     orderBy: [{ floor: { floorNumber: 'asc' } }, { roomNumber: 'asc' }],
   });
+  return attachEffectiveStatus(rooms, hotelId);
 }
 
 export async function getRoomAvailability(
@@ -38,11 +47,10 @@ export async function getRoomAvailability(
     );
   }
 
+  const now = new Date();
   const where: any = {
     hotelId,
-    status: {
-      notIn: ['MAINTENANCE', 'OUT_OF_SERVICE'],
-    },
+    ...sellableRoomFilter(),
   };
 
   if (roomTypeId) {
@@ -51,33 +59,44 @@ export async function getRoomAvailability(
 
   where.reservations = {
     none: {
-      status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
+      ...activeReservationFilter(now),
       checkInDate: { lt: checkOutDate },
       checkOutDate: { gt: checkInDate },
     },
   };
 
-  return prisma.room.findMany({
+  const rooms = await prisma.room.findMany({
     where,
     include: { roomType: true, floor: true },
     orderBy: [{ floor: { floorNumber: 'asc' } }, { roomNumber: 'asc' }],
   });
+  return attachEffectiveStatus(rooms, hotelId);
 }
 
-export async function getRoomById(id: string) {
-  const room = await prisma.room.findUnique({
-    where: { id },
+export async function getRoomById(id: string, hotelId: string) {
+  const room = await prisma.room.findFirst({
+    where: { id, hotelId },
     include: { roomType: true, floor: true },
   });
-  if (!room) throw new AppError('Room not found', 404);
-  return room;
+  if (!room) throw new AppError('Room not found', 404, ErrorCode.NOT_FOUND);
+  const effectiveStatus = await computeRoomEffectiveStatus(room.id, hotelId, room.status);
+  return { ...room, effectiveStatus };
 }
 
 export async function createRoom(hotelId: string, input: CreateRoomInput, createdBy?: string) {
-  return prisma.$transaction(async (tx) => {
-    const existing = await tx.room.findFirst({
-      where: { hotelId, roomNumber: input.roomNumber },
-    });
+  const room = await prisma.$transaction(async (tx) => {
+    const [roomType, floor, existing] = await Promise.all([
+      tx.roomType.findFirst({ where: { id: input.roomTypeId, hotelId } }),
+      tx.floor.findFirst({ where: { id: input.floorId, hotelId } }),
+      tx.room.findFirst({ where: { hotelId, roomNumber: input.roomNumber } }),
+    ]);
+
+    if (!roomType) {
+      throw new AppError('Room type not found', 404, ErrorCode.NOT_FOUND);
+    }
+    if (!floor) {
+      throw new AppError('Floor not found', 404, ErrorCode.NOT_FOUND);
+    }
     if (existing) {
       throw new AppError(
         `Room number ${input.roomNumber} already exists in this hotel`,
@@ -86,29 +105,41 @@ export async function createRoom(hotelId: string, input: CreateRoomInput, create
       );
     }
 
-    const room = await tx.room.create({
-      data: { ...input, hotelId } as any,
+    const created = await tx.room.create({
+      data: {
+        hotelId,
+        roomTypeId: input.roomTypeId,
+        floorId: input.floorId,
+        roomNumber: input.roomNumber,
+        isSmoking: input.isSmoking ?? false,
+        notes: input.notes,
+        status: 'AVAILABLE',
+      },
       include: { roomType: true, floor: true },
     });
 
     if (createdBy) {
       await recordAuditLog({
+        hotelId,
         userId: createdBy,
         action: AUDIT_ACTIONS.ROOM_CREATED,
         entityType: 'Room',
-        entityId: room.id,
+        entityId: created.id,
         changes: {
-          roomNumber: room.roomNumber,
-          roomTypeId: room.roomTypeId,
-          floorId: room.floorId,
-          status: room.status,
+          roomNumber: created.roomNumber,
+          roomTypeId: created.roomTypeId,
+          floorId: created.floorId,
+          status: created.status,
         },
         tx,
       });
     }
 
-    return room;
+    return created;
   });
+
+  const effectiveStatus = await computeRoomEffectiveStatus(room.id, hotelId, room.status);
+  return { ...room, effectiveStatus };
 }
 
 export async function updateRoomStatus(
@@ -117,15 +148,37 @@ export async function updateRoomStatus(
   updatedBy: string,
   hotelId: string
 ) {
-  const room = await getRoomById(id);
+  if ((input.status as string) === 'RESERVED') {
+    throw new AppError(
+      'RESERVED is computed dynamically and cannot be written to room status',
+      400,
+      ErrorCode.VALIDATION_ERROR
+    );
+  }
 
-  const updated = await prisma.$transaction(async (tx) => {
+  const room = await getRoomById(id, hotelId);
+  const events = createPostCommitEventDispatcher();
+
+  const { updated, effectiveStatus } = await prisma.$transaction(async (tx) => {
     const res = await tx.room.update({
       where: { id },
       data: { status: input.status as any, notes: input.notes },
     });
 
+    const computedEffective = await computeRoomEffectiveStatus(id, hotelId, res.status, tx);
+    events.queueRoomStatusTransition({
+      hotelId,
+      roomId: id,
+      roomNumber: room.roomNumber,
+      previousStatus: room.status,
+      newStatus: res.status,
+      effectiveStatus: computedEffective,
+      updatedBy,
+      reservationId: null,
+    });
+
     await recordAuditLog({
+      hotelId,
       userId: updatedBy,
       action: AUDIT_ACTIONS.ROOM_STATUS_UPDATED,
       entityType: 'Room',
@@ -137,16 +190,10 @@ export async function updateRoomStatus(
       tx,
     });
 
-    return res;
+    return { updated: res, effectiveStatus: computedEffective };
   });
 
-  emitRoomStatusUpdated(hotelId, {
-    roomId: id,
-    roomNumber: room.roomNumber,
-    status: input.status,
-    updatedBy,
-    updatedAt: new Date().toISOString(),
-  });
+  events.flush();
 
-  return updated;
+  return { ...updated, effectiveStatus };
 }

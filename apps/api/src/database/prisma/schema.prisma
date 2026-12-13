@@ -17,8 +17,13 @@ model Hotel {
   country     String
   phone       String
   email       String
-  timezone    String   @default("Africa/Addis_Ababa")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  timezone            String   @default("Africa/Addis_Ababa")
+  currency            String   @default("ETB")
+  taxInclusivePricing Boolean  @default(false) @map("tax_inclusive_pricing")
+  checkInTime         String   @default("14:00") @map("check_in_time")
+  checkOutTime        String   @default("12:00") @map("check_out_time")
+  pendingHoldHours    Int      @default(24) @map("pending_hold_hours")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz
 
   floors       Floor[]
   roomTypes    RoomType[]
@@ -91,6 +96,7 @@ model Room {
   housekeepingTasks  HousekeepingTask[]
   maintenanceReports MaintenanceReport[]
 
+  @@unique([hotelId, roomNumber])
   @@index([hotelId])
   @@index([status])
   @@index([roomTypeId])
@@ -186,6 +192,9 @@ model Reservation {
   source             ReservationSource @default(WALK_IN)
   specialRequests    String?           @map("special_requests")
   totalAmount        Decimal           @map("total_amount") @db.Decimal(10, 2)
+  holdExpiresAt      DateTime?         @map("hold_expires_at") @db.Timestamptz
+  cancelledAt        DateTime?         @map("cancelled_at") @db.Timestamptz
+  cancelReason       String?           @map("cancel_reason")
   createdBy          String            @map("created_by")
   createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz
 
@@ -264,21 +273,30 @@ enum FolioStatus {
 // ─── Folio Charge ────────────────────────────────────────────────────────────
 
 model FolioCharge {
-  id          String     @id @default(uuid())
-  folioId     String     @map("folio_id")
-  chargeType  ChargeType @map("charge_type")
-  description String
-  amount      Decimal    @db.Decimal(10, 2)
-  quantity    Int        @default(1)
-  unitPrice   Decimal    @map("unit_price") @db.Decimal(10, 2)
-  postedBy    String     @map("posted_by")
-  postedAt    DateTime   @default(now()) @map("posted_at") @db.Timestamptz
+  id               String     @id @default(uuid())
+  folioId          String     @map("folio_id")
+  chargeType       ChargeType @map("charge_type")
+  description      String
+  amount           Decimal    @db.Decimal(10, 2)
+  quantity         Int        @default(1)
+  unitPrice        Decimal    @map("unit_price") @db.Decimal(10, 2)
+  businessDate     DateTime?  @map("business_date") @db.Date
+  reversesChargeId String?    @unique @map("reverses_charge_id")
+  parentChargeId   String?    @map("parent_charge_id")
+  postingKey       String?    @unique @map("posting_key")
+  postedBy         String     @map("posted_by")
+  postedAt         DateTime   @default(now()) @map("posted_at") @db.Timestamptz
 
-  folio      Folio @relation(fields: [folioId], references: [id])
-  postedUser User  @relation(fields: [postedBy], references: [id])
+  folio          Folio         @relation(fields: [folioId], references: [id])
+  postedUser     User          @relation(fields: [postedBy], references: [id])
+  reversesCharge FolioCharge?  @relation("ChargeReversal", fields: [reversesChargeId], references: [id])
+  reversedBy     FolioCharge?  @relation("ChargeReversal")
+  parentCharge   FolioCharge?  @relation("ChargeTaxLines", fields: [parentChargeId], references: [id])
+  childCharges   FolioCharge[] @relation("ChargeTaxLines")
 
   @@index([folioId])
   @@index([chargeType])
+  @@index([parentChargeId])
   @@map("folio_charges")
 }
 
@@ -290,6 +308,8 @@ enum ChargeType {
   TAX
   SERVICE_CHARGE
   MISC
+  CANCELLATION_FEE
+  NO_SHOW_FEE
 }
 
 // ─── Payment ─────────────────────────────────────────────────────────────────
@@ -416,7 +436,7 @@ enum ServiceOrderStatus {
 model HousekeepingTask {
   id            String                 @id @default(uuid())
   roomId        String                 @map("room_id")
-  assignedTo    String                 @map("assigned_to")
+  assignedTo    String?                @map("assigned_to")
   taskType      HousekeepingTaskType   @map("task_type")
   status        HousekeepingTaskStatus @default(PENDING)
   priority      TaskPriority           @default(NORMAL)
@@ -426,8 +446,8 @@ model HousekeepingTask {
   completedAt   DateTime?              @map("completed_at") @db.Timestamptz
   createdAt     DateTime               @default(now()) @map("created_at") @db.Timestamptz
 
-  room         Room @relation(fields: [roomId], references: [id])
-  assignedUser User @relation(fields: [assignedTo], references: [id])
+  room         Room  @relation(fields: [roomId], references: [id])
+  assignedUser User? @relation(fields: [assignedTo], references: [id])
 
   @@index([roomId])
   @@index([assignedTo])
@@ -499,8 +519,11 @@ model User {
   email        String    @unique
   passwordHash String    @map("password_hash")
   roleId       String    @map("role_id")
-  isActive     Boolean   @default(true) @map("is_active")
-  lastLogin    DateTime? @map("last_login") @db.Timestamptz
+  isActive           Boolean   @default(true) @map("is_active")
+  mustChangePassword Boolean   @default(false) @map("must_change_password")
+  failedLoginCount   Int       @default(0) @map("failed_login_count")
+  lockedUntil        DateTime? @map("locked_until") @db.Timestamptz
+  lastLogin          DateTime? @map("last_login") @db.Timestamptz
   createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
 
   hotel                Hotel               @relation(fields: [hotelId], references: [id])
@@ -563,16 +586,21 @@ model RolePermission {
 
 model AuditLog {
   id         String   @id @default(uuid())
+  hotelId    String?  @map("hotel_id")
   userId     String   @map("user_id")
   action     String
   entityType String   @map("entity_type")
   entityId   String   @map("entity_id")
   changes    Json?
+  ip         String?
+  userAgent  String?  @map("user_agent")
+  requestId  String?  @map("request_id")
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
 
   user User @relation(fields: [userId], references: [id])
 
   @@index([userId])
+  @@index([hotelId, createdAt])
   @@index([entityType, entityId])
   @@index([createdAt])
   @@map("audit_logs")
@@ -587,6 +615,7 @@ model NightAuditLog {
   status             NightAuditStatus @default(PENDING)
   totalRoomsOccupied Int              @default(0) @map("total_rooms_occupied")
   totalRevenue       Decimal          @default(0) @map("total_revenue") @db.Decimal(12, 2)
+  details            Json?
   runBy              String           @map("run_by")
   completedAt        DateTime?        @map("completed_at") @db.Timestamptz
 
@@ -601,4 +630,6 @@ enum NightAuditStatus {
   PENDING
   RUNNING
   COMPLETED
+  FAILED
+  COMPLETED_WITH_ERRORS
 }

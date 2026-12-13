@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { AppError } from '../../shared/utils/app-error';
 import { ErrorCode } from '@ehms/types';
@@ -6,12 +7,54 @@ import {
   parsePaginationParams,
   buildPaginationMeta,
   getSkip,
+  formatDateOnly,
   Decimal,
   roundMoney,
 } from '@ehms/utils';
 import { recordAuditLog, AUDIT_ACTIONS } from '../../shared/utils/audit';
+import {
+  activeReservationFilter,
+  assertRoomTypeCapacityPerNight,
+  expireOverlappingHoldsForRoom,
+  hasOpenMaintenanceReport,
+  sellableRoomFilter,
+} from '../../shared/utils/availability';
 import { computeRate } from '../rate-plans/rate-plans.service';
+import { emitRoomStatusChanged, emitRoomStatusUpdated } from '../../shared/events/room-status.events';
+import { computeRoomEffectiveStatus } from '../../shared/utils/effective-status';
 import { CreateReservationInput, UpdateReservationInput } from './reservations.schema';
+
+async function emitRoomEffectiveStatusUpdate(
+  roomId: string | null | undefined,
+  hotelId: string,
+  userId: string,
+  reservationId: string
+) {
+  if (!roomId) return;
+  const room = await prisma.room.findFirst({
+    where: { id: roomId, hotelId },
+    select: { id: true, roomNumber: true, status: true },
+  });
+  if (!room) return;
+  const effectiveStatus = await computeRoomEffectiveStatus(room.id, hotelId, room.status);
+  emitRoomStatusUpdated(hotelId, {
+    roomId: room.id,
+    roomNumber: room.roomNumber,
+    status: room.status,
+    effectiveStatus,
+    updatedBy: userId,
+    updatedAt: new Date().toISOString(),
+  });
+  emitRoomStatusChanged({
+    hotelId,
+    roomId: room.id,
+    roomNumber: room.roomNumber,
+    previousStatus: room.status,
+    newStatus: room.status,
+    effectiveStatus,
+    reservationId,
+  });
+}
 
 function handleReservationDbError(err: any): never {
   const errMsg = String(err?.message || '');
@@ -19,7 +62,7 @@ function handleReservationDbError(err: any): never {
   if (
     pgCode === '23P01' ||
     errMsg.includes('23P01') ||
-    errMsg.includes('no_overlapping_reservations') ||
+    errMsg.includes('reservations_no_room_overlap') ||
     errMsg.includes('conflicting key value violates exclusion constraint')
   ) {
     throw new AppError(
@@ -30,6 +73,85 @@ function handleReservationDbError(err: any): never {
     );
   }
   throw err;
+}
+
+async function assertSpecificRoomAvailable(
+  tx: Prisma.TransactionClient,
+  params: {
+    hotelId: string;
+    roomId: string;
+    roomTypeId: string;
+    checkInDate: Date;
+    checkOutDate: Date;
+    actorUserId: string;
+    excludeReservationId?: string;
+    now?: Date;
+  }
+) {
+  const now = params.now ?? new Date();
+  const room = await tx.room.findFirst({
+    where: { id: params.roomId, hotelId: params.hotelId },
+    include: { roomType: true },
+  });
+
+  if (!room) {
+    throw new AppError('Room not found', 404, ErrorCode.NOT_FOUND);
+  }
+
+  if (['MAINTENANCE', 'OUT_OF_SERVICE'].includes(room.status)) {
+    throw new AppError(
+      'The selected room is unavailable due to maintenance or service outage',
+      409,
+      ErrorCode.ROOM_UNAVAILABLE
+    );
+  }
+
+  if (await hasOpenMaintenanceReport(tx, room.id)) {
+    throw new AppError(
+      'The selected room has an open maintenance report',
+      409,
+      ErrorCode.ROOM_UNAVAILABLE
+    );
+  }
+
+  if (room.roomTypeId !== params.roomTypeId) {
+    throw new AppError(
+      'The selected room does not match the requested room type',
+      400,
+      ErrorCode.VALIDATION_ERROR
+    );
+  }
+
+  const overlapping = await tx.reservation.findFirst({
+    where: {
+      ...(params.excludeReservationId ? { id: { not: params.excludeReservationId } } : {}),
+      roomId: params.roomId,
+      ...activeReservationFilter(now),
+      checkInDate: { lt: params.checkOutDate },
+      checkOutDate: { gt: params.checkInDate },
+    },
+  });
+
+  if (overlapping) {
+    throw new AppError(
+      'Room is no longer available for the selected dates',
+      409,
+      ErrorCode.ROOM_UNAVAILABLE
+    );
+  }
+
+  // Reap any expired overlapping PENDING holds on this room before writing
+  await expireOverlappingHoldsForRoom(
+    tx,
+    params.hotelId,
+    params.roomId,
+    params.checkInDate,
+    params.checkOutDate,
+    params.actorUserId,
+    now
+  );
+
+  return room;
 }
 
 export async function getReservations(
@@ -70,9 +192,9 @@ export async function getReservations(
   return { reservations, pagination: buildPaginationMeta(page, limit, total) };
 }
 
-export async function getReservationById(id: string) {
-  const r = await prisma.reservation.findUnique({
-    where: { id },
+export async function getReservationById(id: string, hotelId?: string) {
+  const r = await prisma.reservation.findFirst({
+    where: hotelId ? { id, hotelId } : { id },
     include: {
       room: true,
       roomType: true,
@@ -110,6 +232,32 @@ export async function createReservation(
   }
 
   const reservation = await prisma.$transaction(async (tx) => {
+    const hotel = await tx.hotel.findUnique({
+      where: { id: hotelId },
+      select: { timezone: true, pendingHoldHours: true },
+    });
+    if (!hotel) {
+      throw new AppError('Hotel not found', 404, ErrorCode.NOT_FOUND);
+    }
+
+    const roomType = await tx.roomType.findFirst({
+      where: { id: input.roomTypeId, hotelId },
+      select: { id: true },
+    });
+    if (!roomType) {
+      throw new AppError('Room type not found', 404, ErrorCode.NOT_FOUND);
+    }
+
+    if (input.ratePlanId) {
+      const explicitPlan = await tx.ratePlan.findFirst({
+        where: { id: input.ratePlanId, hotelId },
+        select: { id: true },
+      });
+      if (!explicitPlan) {
+        throw new AppError('Rate plan not found', 404, ErrorCode.NOT_FOUND);
+      }
+    }
+
     // 1. Compute rate within transaction
     const { nights, totalAmount, ratePlan } = await computeRate(
       input.roomTypeId,
@@ -132,99 +280,40 @@ export async function createReservation(
       throw new AppError('Guest not found', 404, ErrorCode.NOT_FOUND);
     }
 
+    const now = new Date();
     let assignedRoomId: string | null = null;
 
     // 3. Room assignment and availability verification
     if (input.roomId) {
-      const room = await tx.room.findFirst({
-        where: { id: input.roomId, hotelId },
-        include: { roomType: true },
+      await assertSpecificRoomAvailable(tx, {
+        hotelId,
+        roomId: input.roomId,
+        roomTypeId: input.roomTypeId,
+        checkInDate: checkIn,
+        checkOutDate: checkOut,
+        actorUserId: createdBy,
+        now,
       });
-
-      if (!room) {
-        throw new AppError('Room not found', 404, ErrorCode.NOT_FOUND);
-      }
-
-      if (['MAINTENANCE', 'OUT_OF_SERVICE'].includes(room.status)) {
-        throw new AppError(
-          'The selected room is unavailable due to maintenance or service outage',
-          409,
-          ErrorCode.ROOM_UNAVAILABLE
-        );
-      }
-
-      if (room.roomTypeId !== input.roomTypeId) {
-        throw new AppError(
-          'The selected room does not match the requested room type',
-          400,
-          ErrorCode.VALIDATION_ERROR
-        );
-      }
-
-      const overlapping = await tx.reservation.findFirst({
-        where: {
-          roomId: input.roomId,
-          status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
-          checkInDate: { lt: checkOut },
-          checkOutDate: { gt: checkIn },
-        },
-      });
-
-      if (overlapping) {
-        throw new AppError(
-          'Room is no longer available for the selected dates',
-          409,
-          ErrorCode.ROOM_UNAVAILABLE
-        );
-      }
-
       assignedRoomId = input.roomId;
     } else {
-      // No specific roomId passed: check total sellable rooms vs active overlapping reservations
-      const sellableRooms = await tx.room.findMany({
-        where: {
-          hotelId,
-          roomTypeId: input.roomTypeId,
-          status: { notIn: ['MAINTENANCE', 'OUT_OF_SERVICE'] },
-        },
-        select: { id: true },
+      // No specific roomId passed: advisory lock + per-night capacity check across each requested night
+      await assertRoomTypeCapacityPerNight(tx, {
+        hotelId,
+        roomTypeId: input.roomTypeId,
+        checkInDate: checkIn,
+        checkOutDate: checkOut,
+        now,
       });
 
-      if (sellableRooms.length === 0) {
-        throw new AppError(
-          'No operational rooms available for this room type',
-          409,
-          ErrorCode.ROOM_UNAVAILABLE
-        );
-      }
-
-      const activeOverlappingCount = await tx.reservation.count({
-        where: {
-          hotelId,
-          roomTypeId: input.roomTypeId,
-          status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
-          checkInDate: { lt: checkOut },
-          checkOutDate: { gt: checkIn },
-        },
-      });
-
-      if (activeOverlappingCount >= sellableRooms.length) {
-        throw new AppError(
-          'Room is no longer available for the selected dates',
-          409,
-          ErrorCode.ROOM_UNAVAILABLE
-        );
-      }
-
-      // Auto-assign an available free room if one exists
+      // Auto-assign an available free sellable room if a single unit is free across all nights
       const freeRoom = await tx.room.findFirst({
         where: {
           hotelId,
           roomTypeId: input.roomTypeId,
-          status: { notIn: ['MAINTENANCE', 'OUT_OF_SERVICE'] },
+          ...sellableRoomFilter(),
           reservations: {
             none: {
-              status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
+              ...activeReservationFilter(now),
               checkInDate: { lt: checkOut },
               checkOutDate: { gt: checkIn },
             },
@@ -233,10 +322,24 @@ export async function createReservation(
         select: { id: true },
       });
 
+      if (freeRoom) {
+        await expireOverlappingHoldsForRoom(
+          tx,
+          hotelId,
+          freeRoom.id,
+          checkIn,
+          checkOut,
+          createdBy,
+          now
+        );
+      }
+
       assignedRoomId = freeRoom?.id ?? null;
     }
 
-    const confirmationNumber = generateConfirmationNumber();
+    const confirmationNumber = generateConfirmationNumber(hotel?.timezone || 'Africa/Addis_Ababa');
+    const pendingHoldHours = hotel?.pendingHoldHours ?? 24;
+    const holdExpiresAt = new Date(now.getTime() + pendingHoldHours * 60 * 60 * 1000);
 
     try {
       const res = await tx.reservation.create({
@@ -253,6 +356,7 @@ export async function createReservation(
           source: (input.source as any) ?? 'WALK_IN',
           specialRequests: input.specialRequests,
           totalAmount: totalAmountDecimal,
+          holdExpiresAt,
           createdBy,
           status: 'PENDING',
         },
@@ -296,17 +400,19 @@ export async function createReservation(
     }
   });
 
-  return getReservationById(reservation.id);
+  await emitRoomEffectiveStatusUpdate(reservation.roomId, hotelId, createdBy, reservation.id);
+  return getReservationById(reservation.id, hotelId);
 }
 
 export async function modifyReservation(
   id: string,
   input: UpdateReservationInput,
-  userId: string
+  userId: string,
+  hotelId: string
 ) {
-  const reservation = await prisma.$transaction(async (tx) => {
-    const existing = await tx.reservation.findUnique({
-      where: { id },
+  const { updated, previousRoomId } = await prisma.$transaction(async (tx) => {
+    const existing = await tx.reservation.findFirst({
+      where: { id, hotelId },
       include: {
         room: true,
         roomType: true,
@@ -370,87 +476,41 @@ export async function modifyReservation(
       );
     }
 
+    const now = new Date();
+    const trimmedCancelReason = (input.cancelReason ?? input.reason)?.trim() || null;
+
+    if (effectiveStatus === 'CANCELLED' && existing.status !== 'CANCELLED') {
+      if (!trimmedCancelReason) {
+        throw new AppError(
+          'Cancellation reason is required',
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+    }
+
     // Verify room availability if reservation remains in active state
     if (['PENDING', 'CONFIRMED', 'CHECKED_IN'].includes(effectiveStatus)) {
       if (effectiveRoomId) {
-        const room = await tx.room.findFirst({
-          where: { id: effectiveRoomId, hotelId: existing.hotelId },
+        await assertSpecificRoomAvailable(tx, {
+          hotelId: existing.hotelId,
+          roomId: effectiveRoomId,
+          roomTypeId: effectiveRoomTypeId,
+          checkInDate: effectiveCheckIn,
+          checkOutDate: effectiveCheckOut,
+          actorUserId: userId || existing.createdBy,
+          excludeReservationId: id,
+          now,
         });
-
-        if (!room) {
-          throw new AppError('Room not found', 404, ErrorCode.NOT_FOUND);
-        }
-
-        if (['MAINTENANCE', 'OUT_OF_SERVICE'].includes(room.status)) {
-          throw new AppError(
-            'The selected room is unavailable due to maintenance or service outage',
-            409,
-            ErrorCode.ROOM_UNAVAILABLE
-          );
-        }
-
-        if (room.roomTypeId !== effectiveRoomTypeId) {
-          throw new AppError(
-            'The selected room does not match the requested room type',
-            400,
-            ErrorCode.VALIDATION_ERROR
-          );
-        }
-
-        const overlapping = await tx.reservation.findFirst({
-          where: {
-            id: { not: id },
-            roomId: effectiveRoomId,
-            status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
-            checkInDate: { lt: effectiveCheckOut },
-            checkOutDate: { gt: effectiveCheckIn },
-          },
-        });
-
-        if (overlapping) {
-          throw new AppError(
-            'Room is no longer available for the selected dates',
-            409,
-            ErrorCode.ROOM_UNAVAILABLE
-          );
-        }
       } else {
-        // No specific roomId assigned: verify room type capacity
-        const sellableRooms = await tx.room.findMany({
-          where: {
-            hotelId: existing.hotelId,
-            roomTypeId: effectiveRoomTypeId,
-            status: { notIn: ['MAINTENANCE', 'OUT_OF_SERVICE'] },
-          },
-          select: { id: true },
+        await assertRoomTypeCapacityPerNight(tx, {
+          hotelId: existing.hotelId,
+          roomTypeId: effectiveRoomTypeId,
+          checkInDate: effectiveCheckIn,
+          checkOutDate: effectiveCheckOut,
+          excludeReservationId: id,
+          now,
         });
-
-        if (sellableRooms.length === 0) {
-          throw new AppError(
-            'No operational rooms available for this room type',
-            409,
-            ErrorCode.ROOM_UNAVAILABLE
-          );
-        }
-
-        const activeOverlappingCount = await tx.reservation.count({
-          where: {
-            id: { not: id },
-            hotelId: existing.hotelId,
-            roomTypeId: effectiveRoomTypeId,
-            status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
-            checkInDate: { lt: effectiveCheckOut },
-            checkOutDate: { gt: effectiveCheckIn },
-          },
-        });
-
-        if (activeOverlappingCount >= sellableRooms.length) {
-          throw new AppError(
-            'Room is no longer available for the selected dates',
-            409,
-            ErrorCode.ROOM_UNAVAILABLE
-          );
-        }
       }
     }
 
@@ -462,8 +522,8 @@ export async function modifyReservation(
       input.roomTypeId ||
       input.ratePlanId !== undefined
     ) {
-      const checkInStr = effectiveCheckIn.toISOString().split('T')[0];
-      const checkOutStr = effectiveCheckOut.toISOString().split('T')[0];
+      const checkInStr = formatDateOnly(effectiveCheckIn);
+      const checkOutStr = formatDateOnly(effectiveCheckOut);
       const { totalAmount } = await computeRate(
         effectiveRoomTypeId,
         checkInStr,
@@ -499,6 +559,17 @@ export async function modifyReservation(
           source: (input.source as any) !== undefined ? input.source : existing.source,
           specialRequests: input.specialRequests !== undefined ? input.specialRequests : existing.specialRequests,
           status: effectiveStatus as any,
+          holdExpiresAt: effectiveStatus === 'CONFIRMED' ? null : existing.holdExpiresAt,
+          cancelledAt:
+            effectiveStatus === 'CANCELLED' && existing.status !== 'CANCELLED'
+              ? now
+              : existing.cancelledAt,
+          cancelReason:
+            effectiveStatus === 'CANCELLED' && existing.status !== 'CANCELLED'
+              ? trimmedCancelReason
+              : input.cancelReason !== undefined
+              ? input.cancelReason
+              : existing.cancelReason,
           totalAmount: newTotalAmount,
         },
       });
@@ -544,19 +615,24 @@ export async function modifyReservation(
         tx,
       });
 
-      return updated;
+      return { updated, previousRoomId: existing.roomId };
     } catch (err: any) {
       handleReservationDbError(err);
     }
   });
 
-  return getReservationById(reservation.id);
+  if (previousRoomId && previousRoomId !== updated.roomId) {
+    await emitRoomEffectiveStatusUpdate(previousRoomId, hotelId, userId, updated.id);
+  }
+  await emitRoomEffectiveStatusUpdate(updated.roomId, hotelId, userId, updated.id);
+
+  return getReservationById(updated.id, hotelId);
 }
 
-export async function confirmReservation(id: string, userId?: string) {
-  return prisma.$transaction(async (tx) => {
-    const r = await tx.reservation.findUnique({
-      where: { id },
+export async function confirmReservation(id: string, userId: string, hotelId: string) {
+  const updated = await prisma.$transaction(async (tx) => {
+    const r = await tx.reservation.findFirst({
+      where: { id, hotelId },
     });
     if (!r) throw new AppError('Reservation not found', 404, ErrorCode.NOT_FOUND);
 
@@ -564,61 +640,65 @@ export async function confirmReservation(id: string, userId?: string) {
       throw new AppError('Only pending reservations can be confirmed', 400, ErrorCode.BAD_REQUEST);
     }
 
-    // Verify room availability if roomId is assigned
-    if (r.roomId) {
-      const room = await tx.room.findUnique({ where: { id: r.roomId } });
-      if (!room || ['MAINTENANCE', 'OUT_OF_SERVICE'].includes(room.status)) {
-        throw new AppError(
-          'Assigned room is currently unavailable due to maintenance or service outage',
-          409,
-          ErrorCode.ROOM_UNAVAILABLE
-        );
-      }
-      const overlapping = await tx.reservation.findFirst({
-        where: {
-          id: { not: id },
-          roomId: r.roomId,
-          status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
-          checkInDate: { lt: r.checkOutDate },
-          checkOutDate: { gt: r.checkInDate },
-        },
-      });
-      if (overlapping) {
-        throw new AppError(
-          'Room is no longer available for the selected dates',
-          409,
-          ErrorCode.ROOM_UNAVAILABLE
-        );
-      }
-    }
-
+    const now = new Date();
     const resolvedUserId = userId || r.createdBy;
 
-    const updated = await tx.reservation.update({
-      where: { id },
-      data: { status: 'CONFIRMED' },
-    });
+    try {
+      // Verify room availability if roomId is assigned (and reap any overlapping expired holds)
+      if (r.roomId) {
+        await assertSpecificRoomAvailable(tx, {
+          hotelId: r.hotelId,
+          roomId: r.roomId,
+          roomTypeId: r.roomTypeId,
+          checkInDate: r.checkInDate,
+          checkOutDate: r.checkOutDate,
+          actorUserId: resolvedUserId,
+          excludeReservationId: id,
+          now,
+        });
+      }
 
-    await recordAuditLog({
-      userId: resolvedUserId,
-      action: AUDIT_ACTIONS.RESERVATION_CONFIRMED,
-      entityType: 'Reservation',
-      entityId: id,
-      changes: {
-        before: { status: r.status },
-        after: { status: 'CONFIRMED' },
-      },
-      tx,
-    });
+      const updated = await tx.reservation.update({
+        where: { id },
+        data: { status: 'CONFIRMED', holdExpiresAt: null },
+      });
 
-    return updated;
+      await recordAuditLog({
+        userId: resolvedUserId,
+        action: AUDIT_ACTIONS.RESERVATION_CONFIRMED,
+        entityType: 'Reservation',
+        entityId: id,
+        changes: {
+          before: { status: r.status },
+          after: { status: 'CONFIRMED' },
+        },
+        tx,
+      });
+
+      return updated;
+    } catch (err: any) {
+      handleReservationDbError(err);
+    }
   });
+
+  await emitRoomEffectiveStatusUpdate(updated.roomId, hotelId, userId, id);
+  return updated;
 }
 
-export async function cancelReservation(id: string, userId?: string) {
-  return prisma.$transaction(async (tx) => {
-    const r = await tx.reservation.findUnique({
-      where: { id },
+export async function cancelReservation(
+  id: string,
+  userId: string,
+  hotelId: string,
+  cancelReason?: string
+) {
+  const trimmedReason = cancelReason?.trim();
+  if (!trimmedReason) {
+    throw new AppError('Cancellation reason is required', 400, ErrorCode.VALIDATION_ERROR);
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const r = await tx.reservation.findFirst({
+      where: { id, hotelId },
     });
     if (!r) throw new AppError('Reservation not found', 404, ErrorCode.NOT_FOUND);
 
@@ -635,10 +715,15 @@ export async function cancelReservation(id: string, userId?: string) {
     }
 
     const resolvedUserId = userId || r.createdBy;
+    const cancelledAt = new Date();
 
     const updated = await tx.reservation.update({
       where: { id },
-      data: { status: 'CANCELLED' },
+      data: {
+        status: 'CANCELLED',
+        cancelledAt,
+        cancelReason: trimmedReason,
+      },
     });
 
     await recordAuditLog({
@@ -648,19 +733,27 @@ export async function cancelReservation(id: string, userId?: string) {
       entityId: id,
       changes: {
         before: { status: r.status },
-        after: { status: 'CANCELLED' },
+        after: { status: 'CANCELLED', cancelledAt, cancelReason: trimmedReason },
       },
       tx,
     });
 
     return updated;
   });
+
+  await emitRoomEffectiveStatusUpdate(updated.roomId, hotelId, userId, id);
+  return updated;
 }
 
-export async function assignRoom(reservationId: string, roomId: string, userId?: string) {
-  return prisma.$transaction(async (tx) => {
-    const r = await tx.reservation.findUnique({
-      where: { id: reservationId },
+export async function assignRoom(
+  reservationId: string,
+  roomId: string,
+  userId: string,
+  hotelId: string
+) {
+  const { updated, previousRoomId } = await prisma.$transaction(async (tx) => {
+    const r = await tx.reservation.findFirst({
+      where: { id: reservationId, hotelId },
     });
     if (!r) throw new AppError('Reservation not found', 404, ErrorCode.NOT_FOUND);
 
@@ -672,66 +765,47 @@ export async function assignRoom(reservationId: string, roomId: string, userId?:
       );
     }
 
-    const room = await tx.room.findFirst({
-      where: { id: roomId, hotelId: r.hotelId },
-    });
-    if (!room) {
-      throw new AppError('Room not found', 404, ErrorCode.NOT_FOUND);
-    }
-
-    if (['MAINTENANCE', 'OUT_OF_SERVICE'].includes(room.status)) {
-      throw new AppError(
-        'The selected room is unavailable due to maintenance or service outage',
-        409,
-        ErrorCode.ROOM_UNAVAILABLE
-      );
-    }
-
-    if (room.roomTypeId !== r.roomTypeId) {
-      throw new AppError(
-        'The selected room does not match the reservation room type',
-        400,
-        ErrorCode.VALIDATION_ERROR
-      );
-    }
-
-    const overlapping = await tx.reservation.findFirst({
-      where: {
-        id: { not: reservationId },
-        roomId,
-        status: { in: ['PENDING', 'CONFIRMED', 'CHECKED_IN'] },
-        checkInDate: { lt: r.checkOutDate },
-        checkOutDate: { gt: r.checkInDate },
-      },
-    });
-
-    if (overlapping) {
-      throw new AppError(
-        'Room is no longer available for the selected dates',
-        409,
-        ErrorCode.ROOM_UNAVAILABLE
-      );
-    }
-
     const resolvedUserId = userId || r.createdBy;
+    const now = new Date();
 
-    const updated = await tx.reservation.update({
-      where: { id: reservationId },
-      data: { roomId },
-    });
+    try {
+      await assertSpecificRoomAvailable(tx, {
+        hotelId: r.hotelId,
+        roomId,
+        roomTypeId: r.roomTypeId,
+        checkInDate: r.checkInDate,
+        checkOutDate: r.checkOutDate,
+        actorUserId: resolvedUserId,
+        excludeReservationId: reservationId,
+        now,
+      });
 
-    await recordAuditLog({
-      userId: resolvedUserId,
-      action: AUDIT_ACTIONS.ROOM_ASSIGNED,
-      entityType: 'Reservation',
-      entityId: reservationId,
-      changes: {
-        before: { roomId: r.roomId },
-        after: { roomId },
-      },
-      tx,
-    });
+      const updated = await tx.reservation.update({
+        where: { id: reservationId },
+        data: { roomId },
+      });
 
-    return updated;
+      await recordAuditLog({
+        userId: resolvedUserId,
+        action: AUDIT_ACTIONS.ROOM_ASSIGNED,
+        entityType: 'Reservation',
+        entityId: reservationId,
+        changes: {
+          before: { roomId: r.roomId },
+          after: { roomId },
+        },
+        tx,
+      });
+
+      return { updated, previousRoomId: r.roomId };
+    } catch (err: any) {
+      handleReservationDbError(err);
+    }
   });
+
+  if (previousRoomId && previousRoomId !== updated.roomId) {
+    await emitRoomEffectiveStatusUpdate(previousRoomId, hotelId, userId, reservationId);
+  }
+  await emitRoomEffectiveStatusUpdate(updated.roomId, hotelId, userId, reservationId);
+  return updated;
 }

@@ -57,11 +57,14 @@ export enum ChargeType {
   TAX = 'tax',
   SERVICE_CHARGE = 'service_charge',
   MISC = 'misc',
+  CANCELLATION_FEE = 'cancellation_fee',
+  NO_SHOW_FEE = 'no_show_fee',
 }
 
 // ─── Socket Event Names ──────────────────────────────────────────────────────
 
 export const SOCKET_EVENTS = {
+  ROOM_STATUS_CHANGED: 'room:status-changed',
   ROOM_STATUS_UPDATED: 'room:status:updated',
   RESERVATION_CHECKED_IN: 'reservation:checked_in',
   RESERVATION_CHECKED_OUT: 'reservation:checked_out',

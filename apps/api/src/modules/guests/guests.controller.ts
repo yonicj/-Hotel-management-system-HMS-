@@ -5,14 +5,14 @@ import { sendSuccess, sendCreated, sendPaginated } from '../../shared/utils/resp
 export async function getGuests(req: Request, res: Response, next: NextFunction) {
   try {
     const { guests, pagination } = await guestsService.getGuests(
-      req.query.search as string, req.query.page, req.query.limit
+      req.user!.hotelId, req.query.search as string, req.query.page, req.query.limit
     );
     sendPaginated(res, guests, pagination);
   } catch (err) { next(err); }
 }
 
 export async function getGuestById(req: Request, res: Response, next: NextFunction) {
-  try { sendSuccess(res, await guestsService.getGuestById(req.params.id)); } catch (err) { next(err); }
+  try { sendSuccess(res, await guestsService.getGuestById(req.params.id, req.user!.hotelId)); } catch (err) { next(err); }
 }
 
 export async function createGuest(req: Request, res: Response, next: NextFunction) {
@@ -20,9 +20,9 @@ export async function createGuest(req: Request, res: Response, next: NextFunctio
 }
 
 export async function updateGuest(req: Request, res: Response, next: NextFunction) {
-  try { sendSuccess(res, await guestsService.updateGuest(req.params.id, req.body), 'Guest updated'); } catch (err) { next(err); }
+  try { sendSuccess(res, await guestsService.updateGuest(req.params.id, req.body, req.user!.hotelId), 'Guest updated'); } catch (err) { next(err); }
 }
 
 export async function getGuestReservations(req: Request, res: Response, next: NextFunction) {
-  try { sendSuccess(res, await guestsService.getGuestReservations(req.params.id)); } catch (err) { next(err); }
+  try { sendSuccess(res, await guestsService.getGuestReservations(req.params.id, req.user!.hotelId)); } catch (err) { next(err); }
 }

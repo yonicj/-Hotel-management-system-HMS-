@@ -4,8 +4,7 @@ import { sendSuccess, sendCreated } from '../../shared/utils/response';
 
 export async function getFloors(req: Request, res: Response, next: NextFunction) {
   try {
-    const hotelId = (req.query.hotelId as string) || req.user?.hotelId;
-    sendSuccess(res, await service.getFloors(hotelId));
+    sendSuccess(res, await service.getFloors(req.user!.hotelId));
   } catch (err) {
     next(err);
   }
@@ -13,7 +12,7 @@ export async function getFloors(req: Request, res: Response, next: NextFunction)
 
 export async function getFloorById(req: Request, res: Response, next: NextFunction) {
   try {
-    sendSuccess(res, await service.getFloorById(req.params.id));
+    sendSuccess(res, await service.getFloorById(req.params.id, req.user!.hotelId));
   } catch (err) {
     next(err);
   }
@@ -21,8 +20,11 @@ export async function getFloorById(req: Request, res: Response, next: NextFuncti
 
 export async function createFloor(req: Request, res: Response, next: NextFunction) {
   try {
-    const hotelId = req.body.hotelId || req.user?.hotelId;
-    sendCreated(res, await service.createFloor({ ...req.body, hotelId }), 'Floor created');
+    sendCreated(
+      res,
+      await service.createFloor(req.user!.hotelId, req.body, req.user!.userId),
+      'Floor created'
+    );
   } catch (err) {
     next(err);
   }
@@ -30,7 +32,11 @@ export async function createFloor(req: Request, res: Response, next: NextFunctio
 
 export async function updateFloor(req: Request, res: Response, next: NextFunction) {
   try {
-    sendSuccess(res, await service.updateFloor(req.params.id, req.body), 'Floor updated');
+    sendSuccess(
+      res,
+      await service.updateFloor(req.params.id, req.user!.hotelId, req.body, req.user!.userId),
+      'Floor updated'
+    );
   } catch (err) {
     next(err);
   }
@@ -38,7 +44,7 @@ export async function updateFloor(req: Request, res: Response, next: NextFunctio
 
 export async function deleteFloor(req: Request, res: Response, next: NextFunction) {
   try {
-    await service.deleteFloor(req.params.id);
+    await service.deleteFloor(req.params.id, req.user!.hotelId, req.user!.userId);
     sendSuccess(res, null, 'Floor deleted');
   } catch (err) {
     next(err);

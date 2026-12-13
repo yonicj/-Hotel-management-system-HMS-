@@ -1,7 +1,17 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import app from '../../src/app';
+import { ROLES } from '@ehms/config';
+import { createApp } from '../../src/app';
 import { prisma } from '../../src/config/database';
+import {
+  resetTestData,
+  seedTestBaseline,
+  loginAs,
+  createRoom,
+  createGuest,
+} from '../helpers';
+
+const app = createApp();
 
 describe('Phase 4: Concurrency & Lifecycle Integration Tests', () => {
   let receptionistToken: string;
@@ -19,109 +29,57 @@ describe('Phase 4: Concurrency & Lifecycle Integration Tests', () => {
   const createdGuestIds: string[] = [];
 
   beforeAll(async () => {
-    // 1. Authenticate as Receptionist (who has reservations create/read/update permissions)
-    const loginRes = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'receptionist@grandhotel.com', password: 'Admin@1234' });
-
-    expect(loginRes.status).toBe(200);
-    receptionistToken = loginRes.body.data.accessToken;
-
-    const hotel = await prisma.hotel.findFirst();
-    const roomType = await prisma.roomType.findFirst({ where: { name: 'Standard Single' } });
-    const floor = await prisma.floor.findFirst({ where: { hotelId: hotel!.id } });
-
-    if (!hotel || !roomType || !floor) {
-      throw new Error('Database is not seeded properly');
-    }
-
+    await resetTestData();
+    const { hotel } = await seedTestBaseline();
     hotelId = hotel.id;
-    singleRoomTypeId = roomType.id;
-    testFloorId = floor.id;
 
-    // 2. Create test guests
-    const guest1 = await prisma.guest.create({
-      data: {
-        firstName: 'Kenenisa',
-        lastName: `Bekele-${testSuffix}`,
-        phone: `+251911${testSuffix}`,
-        email: `kenenisa.${testSuffix}@runner.et`,
-        idType: 'PASSPORT',
-        idNumber: `P1-${testSuffix}`,
-      },
+    receptionistToken = await loginAs(ROLES.RECEPTIONIST);
+
+    const guest1 = await createGuest({
+      firstName: 'Kenenisa',
+      lastName: `Bekele-${testSuffix}`,
+      phone: `+251911${testSuffix}`,
+      email: `kenenisa.${testSuffix}@runner.et`,
+      idType: 'PASSPORT',
+      idNumber: `P1-${testSuffix}`,
     });
     testGuest1Id = guest1.id;
     createdGuestIds.push(guest1.id);
 
-    const guest2 = await prisma.guest.create({
-      data: {
-        firstName: 'Haile',
-        lastName: `Gebrselassie-${testSuffix}`,
-        phone: `+251933${testSuffix}`,
-        email: `haile.${testSuffix}@runner.et`,
-        idType: 'PASSPORT',
-        idNumber: `P2-${testSuffix}`,
-      },
+    const guest2 = await createGuest({
+      firstName: 'Haile',
+      lastName: `Gebrselassie-${testSuffix}`,
+      phone: `+251933${testSuffix}`,
+      email: `haile.${testSuffix}@runner.et`,
+      idType: 'PASSPORT',
+      idNumber: `P2-${testSuffix}`,
     });
     testGuest2Id = guest2.id;
     createdGuestIds.push(guest2.id);
 
-    // 3. Create dedicated test rooms
-    // Room A (for lifecycle tests)
-    const roomA = await prisma.room.create({
-      data: {
-        hotelId,
-        roomTypeId: singleRoomTypeId,
-        floorId: testFloorId,
-        roomNumber: `801-${testSuffix}`,
-        status: 'AVAILABLE',
-      },
+    const roomA = await createRoom({
+      hotelId,
+      roomNumber: `801-${testSuffix}`,
+      status: 'AVAILABLE',
     });
     testRoomAId = roomA.id;
+    singleRoomTypeId = roomA.roomTypeId;
+    testFloorId = roomA.floorId;
     createdRoomIds.push(roomA.id);
 
-    // Concurrency Room (for race condition tests)
-    const roomC = await prisma.room.create({
-      data: {
-        hotelId,
-        roomTypeId: singleRoomTypeId,
-        floorId: testFloorId,
-        roomNumber: `802-${testSuffix}`,
-        status: 'AVAILABLE',
-      },
+    const roomC = await createRoom({
+      hotelId,
+      roomTypeId: singleRoomTypeId,
+      floorId: testFloorId,
+      roomNumber: `802-${testSuffix}`,
+      status: 'AVAILABLE',
     });
     concurrencyRoomId = roomC.id;
     createdRoomIds.push(roomC.id);
   });
 
   afterAll(async () => {
-    // Cleanup reservations, folios, rooms, and guests
-    if (createdReservationIds.length > 0) {
-      await prisma.folioCharge.deleteMany({
-        where: { folio: { reservationId: { in: createdReservationIds } } },
-      });
-      await prisma.folio.deleteMany({
-        where: { reservationId: { in: createdReservationIds } },
-      });
-      await prisma.reservationGuest.deleteMany({
-        where: { reservationId: { in: createdReservationIds } },
-      });
-      await prisma.reservation.deleteMany({
-        where: { id: { in: createdReservationIds } },
-      });
-    }
-
-    if (createdRoomIds.length > 0) {
-      await prisma.room.deleteMany({
-        where: { id: { in: createdRoomIds } },
-      });
-    }
-
-    if (createdGuestIds.length > 0) {
-      await prisma.guest.deleteMany({
-        where: { id: { in: createdGuestIds } },
-      });
-    }
+    await resetTestData();
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -251,7 +209,8 @@ describe('Phase 4: Concurrency & Lifecycle Integration Tests', () => {
       // Cancel the confirmed reservation (Dec 10 - Dec 15)
       const cancelRes = await request(app)
         .post(`/api/reservations/${confirmedResId}/cancel`)
-        .set('Authorization', `Bearer ${receptionistToken}`);
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({ cancelReason: 'Guest requested cancellation' });
 
       expect(cancelRes.status).toBe(200);
       expect(cancelRes.body.data.status).toBe('CANCELLED');

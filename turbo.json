@@ -1,4 +1,4 @@
-﻿{
+{
     "$schema":  "https://turbo.build/schema.json",
     "globalDependencies":  [
                                "**/.env.*local"
@@ -27,7 +27,8 @@
                   "test":  {
                                "dependsOn":  [
                                                  "^build"
-                                             ]
+                                             ],
+                               "cache":  false
                            },
                   "dev":  {
                               "cache":  false,
@@ -41,6 +42,8 @@
                                  "NODE_ENV",
                                  "PORT",
                                  "DATABASE_URL",
+                                 "DATABASE_URL_TEST",
+                                 "DATABASE_URL_E2E",
                                  "REDIS_HOST",
                                  "REDIS_PORT",
                                  "REDIS_URL",

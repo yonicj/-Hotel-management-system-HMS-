@@ -9,7 +9,7 @@ export const createRoomSchema = z.object({
 });
 
 export const updateRoomStatusSchema = z.object({
-  status: z.enum(['AVAILABLE', 'RESERVED', 'OCCUPIED', 'CLEANING', 'DIRTY', 'MAINTENANCE', 'OUT_OF_SERVICE']),
+  status: z.enum(['AVAILABLE', 'OCCUPIED', 'CLEANING', 'DIRTY', 'MAINTENANCE', 'OUT_OF_SERVICE']),
   notes: z.string().optional(),
 });
 

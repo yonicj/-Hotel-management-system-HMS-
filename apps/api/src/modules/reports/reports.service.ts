@@ -1,5 +1,6 @@
 import { prisma } from '../../config/database';
 import { Decimal, roundMoney } from '@ehms/utils';
+import { getHotelToday } from '../../shared/utils/hotel-date';
 
 export async function getOccupancyReport(hotelId: string, from?: string, to?: string) {
   const totalRooms = await prisma.room.count({ where: { hotelId } });
@@ -39,22 +40,24 @@ export async function getRevenueReport(hotelId: string, from?: string, to?: stri
   };
 }
 
-export async function getArrivalsDeparturesReport(hotelId: string, date: string) {
+export async function getArrivalsDeparturesReport(hotelId: string, date?: string) {
+  const targetDate = date || (await getHotelToday(hotelId)).todayDateStr;
   const [arrivals, departures] = await Promise.all([
     prisma.reservation.count({
-      where: { hotelId, checkInDate: new Date(date), status: { in: ['CONFIRMED', 'CHECKED_IN'] } },
+      where: { hotelId, checkInDate: new Date(targetDate), status: { in: ['CONFIRMED', 'CHECKED_IN'] } },
     }),
     prisma.reservation.count({
-      where: { hotelId, checkOutDate: new Date(date), status: { in: ['CHECKED_IN', 'COMPLETED'] } },
+      where: { hotelId, checkOutDate: new Date(targetDate), status: { in: ['CHECKED_IN', 'COMPLETED'] } },
     }),
   ]);
-  return { date, arrivals, departures };
+  return { date: targetDate, arrivals, departures };
 }
 
-export async function getHousekeepingSummary(hotelId: string, date: string) {
+export async function getHousekeepingSummary(hotelId: string, date?: string) {
+  const targetDate = date || (await getHotelToday(hotelId)).todayDateStr;
   const tasks = await prisma.housekeepingTask.groupBy({
     by: ['status'],
-    where: { room: { hotelId }, scheduledDate: new Date(date) },
+    where: { room: { hotelId }, scheduledDate: new Date(targetDate) },
     _count: { status: true },
   });
   return tasks.map((t) => ({ status: t.status, count: t._count.status }));

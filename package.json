@@ -22,6 +22,7 @@
     "test:guards": "pnpm --filter=@ehms/api verify:guards",
     "db:migrate": "pnpm --filter=@ehms/api prisma:migrate",
     "db:seed": "pnpm --filter=@ehms/api prisma:seed",
+    "db:reset:e2e": "node scripts/reset-e2e-db.mjs",
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down"
   },

@@ -24,10 +24,10 @@ export default function LoginPage() {
     setIsLoading(true);
 
     try {
-      // 1. Submit login request
+      // 1. Submit login request (refresh token travels in httpOnly cookie)
       const loginRes = await apiClient.post('/auth/login', { email, password });
       const loginData = loginRes.data?.data ?? loginRes.data;
-      const { accessToken, refreshToken, user: rawUser } = loginData;
+      const { accessToken, user: rawUser } = loginData;
 
       if (!accessToken) {
         throw new Error('Authentication response did not return an access token.');
@@ -47,8 +47,8 @@ export default function LoginPage() {
         console.warn('Could not fetch /api/auth/me immediately; using login user payload', meErr);
       }
 
-      // 3. Store authentication session
-      setAuth(confirmedUser, accessToken, refreshToken);
+      // 3. Store access token strictly in memory
+      setAuth(confirmedUser, accessToken);
       toast.success(`Welcome back, ${confirmedUser?.firstName || 'Staff'}!`, 'Signed In');
 
       // 4. Redirect to authenticated dashboard

@@ -2,11 +2,15 @@ import { PrismaClient, Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 
 export interface RecordAuditLogParams {
+  hotelId?: string | null;
   userId: string;
   action: string;
   entityType: string;
   entityId: string;
   changes?: Record<string, any> | null;
+  ip?: string | null;
+  userAgent?: string | null;
+  requestId?: string | null;
   tx?: Prisma.TransactionClient | PrismaClient;
 }
 
@@ -15,6 +19,8 @@ export const AUDIT_ACTIONS = {
   LOGIN_SUCCESS: 'LOGIN_SUCCESS',
   LOGIN_FAILED: 'LOGIN_FAILED',
   TOKEN_REFRESH: 'TOKEN_REFRESH',
+  TOKEN_REUSE_DETECTED: 'TOKEN_REUSE_DETECTED',
+  PASSWORD_CHANGED: 'PASSWORD_CHANGED',
   LOGOUT: 'LOGOUT',
 
   // Reservations
@@ -29,6 +35,9 @@ export const AUDIT_ACTIONS = {
   // Front Desk
   CHECK_IN: 'CHECK_IN',
   CHECK_OUT: 'CHECK_OUT',
+  WALK_IN_CHECK_IN: 'WALK_IN_CHECK_IN',
+  CHECKOUT_BALANCE_OVERRIDE: 'CHECKOUT_BALANCE_OVERRIDE',
+  EARLY_CHECK_IN_OVERRIDE: 'EARLY_CHECK_IN_OVERRIDE',
 
   // Rooms
   ROOM_STATUS_UPDATED: 'ROOM_STATUS_UPDATED',
@@ -45,11 +54,26 @@ export const AUDIT_ACTIONS = {
   // Financial & Billing
   FOLIO_CHARGE_POSTED: 'FOLIO_CHARGE_POSTED',
   PAYMENT_RECORDED: 'PAYMENT_RECORDED',
+  REFUND_RECORDED: 'REFUND_RECORDED',
   FOLIO_CLOSED: 'FOLIO_CLOSED',
   MANAGER_OVERRIDE: 'MANAGER_OVERRIDE',
 
   // Night Audit
   NIGHT_AUDIT_COMPLETED: 'NIGHT_AUDIT_COMPLETED',
+
+  // Hotel & Floors
+  HOTEL_UPDATED: 'HOTEL_UPDATED',
+  FLOOR_CREATED: 'FLOOR_CREATED',
+  FLOOR_UPDATED: 'FLOOR_UPDATED',
+  FLOOR_DELETED: 'FLOOR_DELETED',
+
+  // Roles & Staff Users
+  ROLE_PERMISSIONS_UPDATED: 'ROLE_PERMISSIONS_UPDATED',
+  USER_CREATED: 'USER_CREATED',
+  USER_UPDATED: 'USER_UPDATED',
+  USER_DEACTIVATED: 'USER_DEACTIVATED',
+  USER_ROLE_ASSIGNED: 'USER_ROLE_ASSIGNED',
+  USER_PASSWORD_RESET: 'USER_PASSWORD_RESET',
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS] | string;
@@ -80,9 +104,17 @@ export async function recordAuditLog(params: RecordAuditLogParams) {
     userId = await resolveSystemUserId(client);
   }
 
+  const optionalAuditFields = {
+    ...(params.hotelId !== undefined ? { hotelId: params.hotelId } : {}),
+    ...(params.ip !== undefined ? { ip: params.ip } : {}),
+    ...(params.userAgent !== undefined ? { userAgent: params.userAgent } : {}),
+    ...(params.requestId !== undefined ? { requestId: params.requestId } : {}),
+  };
+
   try {
     return await client.auditLog.create({
       data: {
+        ...optionalAuditFields,
         userId,
         action: params.action,
         entityType: params.entityType,
@@ -96,6 +128,7 @@ export async function recordAuditLog(params: RecordAuditLogParams) {
       const systemUserId = await resolveSystemUserId(client);
       return client.auditLog.create({
         data: {
+          ...optionalAuditFields,
           userId: systemUserId,
           action: params.action,
           entityType: params.entityType,

@@ -1,7 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import * as service from './reports.service';
 import { sendSuccess } from '../../shared/utils/response';
-import { today } from '@ehms/utils';
 
 export async function getOccupancyReport(req: Request, res: Response, next: NextFunction) {
   try {
@@ -18,14 +17,14 @@ export async function getRevenueReport(req: Request, res: Response, next: NextFu
 export async function getArrivalsDeparturesReport(req: Request, res: Response, next: NextFunction) {
   try {
     sendSuccess(res, await service.getArrivalsDeparturesReport(
-      req.user!.hotelId, (req.query.date as string) || today()
+      req.user!.hotelId, req.query.date as string | undefined
     ));
   } catch (e) { next(e); }
 }
 export async function getHousekeepingSummary(req: Request, res: Response, next: NextFunction) {
   try {
     sendSuccess(res, await service.getHousekeepingSummary(
-      req.user!.hotelId, (req.query.date as string) || today()
+      req.user!.hotelId, req.query.date as string | undefined
     ));
   } catch (e) { next(e); }
 }

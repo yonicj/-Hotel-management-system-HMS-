@@ -7,6 +7,7 @@ export async function getAuditLogs(req: Request, res: Response, next: NextFuncti
     sendSuccess(
       res,
       await service.getAuditLogs(
+        req.user!.hotelId,
         req.query.entityType as string,
         req.query.entityId as string,
         req.query.action as string,
@@ -20,7 +21,7 @@ export async function getAuditLogs(req: Request, res: Response, next: NextFuncti
 
 export async function getAuditLogById(req: Request, res: Response, next: NextFunction) {
   try {
-    sendSuccess(res, await service.getAuditLogById(req.params.id));
+    sendSuccess(res, await service.getAuditLogById(req.params.id, req.user!.hotelId));
   } catch (err) {
     next(err);
   }

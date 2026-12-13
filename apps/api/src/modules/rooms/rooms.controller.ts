@@ -31,7 +31,7 @@ export async function getRoomAvailability(req: Request, res: Response, next: Nex
 }
 
 export async function getRoomById(req: Request, res: Response, next: NextFunction) {
-  try { sendSuccess(res, await roomsService.getRoomById(req.params.id)); } catch (err) { next(err); }
+  try { sendSuccess(res, await roomsService.getRoomById(req.params.id, req.user!.hotelId)); } catch (err) { next(err); }
 }
 
 export async function createRoom(req: Request, res: Response, next: NextFunction) {

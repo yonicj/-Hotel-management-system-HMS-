@@ -5,6 +5,8 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     exclude: ['**/node_modules/**', '**/dist/**', 'tests/e2e/**'],
+    globalSetup: ['./tests/setup/global-setup.ts'],
+    setupFiles: ['./tests/setup/setup-env.ts'],
     fileParallelism: false,
     poolOptions: {
       threads: {

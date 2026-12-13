@@ -132,8 +132,8 @@ export const createReservationsApi = (client: AxiosInstance) => ({
     const res = await client.patch(`/reservations/${id}`, data);
     return res.data?.data ?? res.data;
   },
-  cancel: async (id: string): Promise<ReservationItem> => {
-    const res = await client.post(`/reservations/${id}/cancel`);
+  cancel: async (id: string, cancelReason: string = 'Guest requested cancellation'): Promise<ReservationItem> => {
+    const res = await client.post(`/reservations/${id}/cancel`, { cancelReason });
     return res.data?.data ?? res.data;
   },
   confirm: async (id: string): Promise<ReservationItem> => {

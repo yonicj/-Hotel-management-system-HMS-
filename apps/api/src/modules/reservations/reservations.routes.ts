@@ -7,6 +7,7 @@ import { validate } from '../../shared/middleware/validate';
 import {
   createReservationSchema,
   updateReservationSchema,
+  cancelReservationSchema,
   assignRoomSchema,
 } from './reservations.schema';
 
@@ -41,6 +42,7 @@ router.patch(
 router.post(
   '/:id/cancel',
   authorize(PERMISSIONS.RESERVATIONS_UPDATE),
+  validate(cancelReservationSchema),
   ctrl.cancelReservation
 );
 router.delete(

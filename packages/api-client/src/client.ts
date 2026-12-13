@@ -80,6 +80,7 @@ export function createApiClient(config: ApiClientConfig): AxiosInstance {
     baseURL: config.baseUrl,
     headers: {
       'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
     },
     withCredentials: config.withCredentials ?? true,
   });
@@ -163,7 +164,10 @@ export function createApiClient(config: ApiClientConfig): AxiosInstance {
             refreshUrl,
             refreshToken ? { refreshToken } : {},
             {
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+              },
               withCredentials: config.withCredentials ?? true,
             }
           );

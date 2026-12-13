@@ -1,6 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import app from '../../src/app';
+import { ROLES } from '@ehms/config';
+import { createApp } from '../../src/app';
+import { resetTestData, seedTestBaseline, createUser } from '../helpers';
+
+const app = createApp();
 
 interface NavItem {
   label: string;
@@ -42,6 +46,27 @@ function filterSidebarForUser(user: { role: string; permissions: string[] }): Na
 }
 
 describe('Role-Aware App Shell & Auth Session Verification', () => {
+  beforeAll(async () => {
+    await resetTestData();
+    await seedTestBaseline();
+    await createUser(ROLES.SUPER_ADMIN, {
+      email: 'admin@grandhotel.com',
+      password: 'Admin@1234',
+      firstName: 'System',
+      lastName: 'Admin',
+    });
+    await createUser(ROLES.HOUSEKEEPER, {
+      email: 'housekeeper@grandhotel.com',
+      password: 'Admin@1234',
+      firstName: 'Almaz',
+      lastName: 'Kebede',
+    });
+  });
+
+  afterAll(async () => {
+    await resetTestData();
+  });
+
   it('authenticates admin@grandhotel.com, fetches /api/auth/me, and grants full sidebar access', async () => {
     // 1. POST /api/auth/login
     const loginRes = await request(app)
@@ -50,9 +75,9 @@ describe('Role-Aware App Shell & Auth Session Verification', () => {
 
     expect(loginRes.status).toBe(200);
     expect(loginRes.body.success).toBe(true);
-    const { accessToken, refreshToken, user: loginUser } = loginRes.body.data;
+    const { accessToken, user: loginUser } = loginRes.body.data;
     expect(accessToken).toBeDefined();
-    expect(refreshToken).toBeDefined();
+    expect(loginRes.headers['set-cookie']).toBeDefined();
     expect(loginUser.email).toBe('admin@grandhotel.com');
 
     // 2. GET /api/auth/me

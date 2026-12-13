@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import app from '../../src/app';
-import { prisma } from '../../src/config/database';
+import { ROLES } from '@ehms/config';
+import { createApp } from '../../src/app';
+import { resetTestData, seedTestBaseline, loginAs } from '../helpers';
+
+const app = createApp();
 
 describe('Hotel Setup Integration Flow (Floors, Room Types, Rooms, Rate Plans)', () => {
   let managerToken: string;
@@ -13,35 +16,14 @@ describe('Hotel Setup Integration Flow (Floors, Room Types, Rooms, Rate Plans)',
   const testRoomNumber = `${testFloorNumber}01`;
 
   beforeAll(async () => {
-    // 1. Authenticate as Hotel Manager
-    const loginRes = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'manager@grandhotel.com', password: 'Admin@1234' });
-
-    expect(loginRes.status).toBe(200);
-    expect(loginRes.body.success).toBe(true);
-    managerToken = loginRes.body.data.accessToken;
+    await resetTestData();
+    await seedTestBaseline();
+    managerToken = await loginAs(ROLES.HOTEL_MANAGER);
     expect(managerToken).toBeDefined();
-
-    // Clean up any previous test residues
-    await prisma.room.deleteMany({ where: { roomNumber: { in: ['8801', testRoomNumber] } } });
-    await prisma.floor.deleteMany({ where: { floorNumber: { in: [88, testFloorNumber] } } });
   });
 
   afterAll(async () => {
-    if (testRoomId) {
-      await prisma.room.deleteMany({ where: { id: testRoomId } });
-    }
-    if (testRatePlanId) {
-      await prisma.ratePlan.deleteMany({ where: { id: testRatePlanId } });
-    }
-    if (testRoomTypeId) {
-      await prisma.roomType.deleteMany({ where: { id: testRoomTypeId } });
-    }
-    if (testFloorId) {
-      await prisma.floor.deleteMany({ where: { id: testFloorId } });
-    }
-    await prisma.floor.deleteMany({ where: { floorNumber: { in: [88, testFloorNumber] } } });
+    await resetTestData();
   });
 
   it('Step 1: Hotel Manager creates a new floor', async () => {

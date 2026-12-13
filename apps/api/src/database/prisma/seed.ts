@@ -10,7 +10,14 @@ async function main() {
   // ─── Hotel ────────────────────────────────────────────────────────────────
   const hotel = await prisma.hotel.upsert({
     where: { id: 'seed-hotel-001' },
-    update: {},
+    update: {
+      timezone: 'Africa/Addis_Ababa',
+      currency: 'ETB',
+      taxInclusivePricing: false,
+      checkInTime: '14:00',
+      checkOutTime: '12:00',
+      pendingHoldHours: 24,
+    },
     create: {
       id: 'seed-hotel-001',
       name: 'Grand HMS Hotel',
@@ -20,6 +27,11 @@ async function main() {
       phone: '+251911000000',
       email: 'info@grandhotel.com',
       timezone: 'Africa/Addis_Ababa',
+      currency: 'ETB',
+      taxInclusivePricing: false,
+      checkInTime: '14:00',
+      checkOutTime: '12:00',
+      pendingHoldHours: 24,
     },
   });
   console.log(`✅ Hotel: ${hotel.name}`);
@@ -187,11 +199,13 @@ async function main() {
   console.log('✅ Role permissions assigned (Accountant delete rights strictly revoked)');
 
   // ─── Admin User ───────────────────────────────────────────────────────────
+  const requireAdminPasswordRotation = process.env.NODE_ENV !== 'test';
   const passwordHash = await bcrypt.hash('Admin@1234', 12);
   const adminUser = await prisma.user.upsert({
     where: { email: 'admin@grandhotel.com' },
     update: {
       roleId: roles[ROLES.SUPER_ADMIN].id,
+      ...(requireAdminPasswordRotation ? { mustChangePassword: true } : {}),
     },
     create: {
       hotelId: hotel.id,
@@ -200,6 +214,7 @@ async function main() {
       email: 'admin@grandhotel.com',
       passwordHash,
       roleId: roles[ROLES.SUPER_ADMIN].id,
+      mustChangePassword: requireAdminPasswordRotation,
     },
   });
   console.log(`✅ Admin user: ${adminUser.email} / Admin@1234 (Role: ${ROLES.SUPER_ADMIN})`);

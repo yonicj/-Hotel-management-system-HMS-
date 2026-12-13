@@ -1,7 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import app from '../../src/app';
+import { ROLES } from '@ehms/config';
+import { addCalendarDays, todayInHotelTz } from '@ehms/utils';
+import { createApp } from '../../src/app';
 import { prisma } from '../../src/config/database';
+import {
+  resetTestData,
+  seedTestBaseline,
+  loginAs,
+  createRoom,
+  createGuest,
+} from '../helpers';
+
+const app = createApp();
 
 describe('Phase 4: Availability Search & Transactional Double-Booking Prevention', () => {
   let adminToken: string;
@@ -20,126 +31,68 @@ describe('Phase 4: Availability Search & Transactional Double-Booking Prevention
   const createdRoomIds: string[] = [];
 
   beforeAll(async () => {
-    // 1. Authenticate as Admin and Receptionist
-    const [adminLogin, recLogin] = await Promise.all([
-      request(app)
-        .post('/api/auth/login')
-        .send({ email: 'admin@grandhotel.com', password: 'Admin@1234' }),
-      request(app)
-        .post('/api/auth/login')
-        .send({ email: 'receptionist@grandhotel.com', password: 'Admin@1234' }),
+    await resetTestData();
+    const { hotel } = await seedTestBaseline();
+    hotelId = hotel.id;
+
+    [adminToken, receptionistToken] = await Promise.all([
+      loginAs(ROLES.SUPER_ADMIN),
+      loginAs(ROLES.RECEPTIONIST),
     ]);
 
-    expect(adminLogin.status).toBe(200);
-    expect(recLogin.status).toBe(200);
-    adminToken = adminLogin.body.data.accessToken;
-    receptionistToken = recLogin.body.data.accessToken;
-
-    const hotel = await prisma.hotel.findFirst();
-    const roomType = await prisma.roomType.findFirst({ where: { name: 'Standard Single' } });
-    const floor = await prisma.floor.findFirst({ where: { hotelId: hotel!.id } });
-
-    if (!hotel || !roomType || !floor) {
-      throw new Error('Database is not seeded properly');
-    }
-
-    hotelId = hotel.id;
-    singleRoomTypeId = roomType.id;
-    testFloorId = floor.id;
-
-    // 2. Create a test guest
-    const guest = await prisma.guest.create({
-      data: {
-        firstName: 'Abebe',
-        lastName: `Bikila-${testSuffix}`,
-        phone: `+251922${testSuffix}`,
-        email: `abebe.${testSuffix}@runner.et`,
-        idType: 'PASSPORT',
-        idNumber: `P${testSuffix}`,
-      },
+    const guest = await createGuest({
+      firstName: 'Abebe',
+      lastName: `Bikila-${testSuffix}`,
+      phone: `+251922${testSuffix}`,
+      email: `abebe.${testSuffix}@runner.et`,
+      idType: 'PASSPORT',
+      idNumber: `P${testSuffix}`,
     });
     testGuestId = guest.id;
 
-    // 3. Create dedicated test rooms
-    // Room A (AVAILABLE)
-    const roomA = await prisma.room.create({
-      data: {
-        hotelId,
-        roomTypeId: singleRoomTypeId,
-        floorId: testFloorId,
-        roomNumber: `901-${testSuffix}`,
-        status: 'AVAILABLE',
-      },
+    const roomA = await createRoom({
+      hotelId,
+      roomNumber: `901-${testSuffix}`,
+      status: 'AVAILABLE',
     });
     testRoomAId = roomA.id;
+    singleRoomTypeId = roomA.roomTypeId;
+    testFloorId = roomA.floorId;
     createdRoomIds.push(roomA.id);
 
-    // Room B (AVAILABLE)
-    const roomB = await prisma.room.create({
-      data: {
-        hotelId,
-        roomTypeId: singleRoomTypeId,
-        floorId: testFloorId,
-        roomNumber: `902-${testSuffix}`,
-        status: 'AVAILABLE',
-      },
+    const roomB = await createRoom({
+      hotelId,
+      roomTypeId: singleRoomTypeId,
+      floorId: testFloorId,
+      roomNumber: `902-${testSuffix}`,
+      status: 'AVAILABLE',
     });
     testRoomBId = roomB.id;
     createdRoomIds.push(roomB.id);
 
-    // Room C (MAINTENANCE)
-    const roomM = await prisma.room.create({
-      data: {
-        hotelId,
-        roomTypeId: singleRoomTypeId,
-        floorId: testFloorId,
-        roomNumber: `903-${testSuffix}`,
-        status: 'MAINTENANCE',
-      },
+    const roomM = await createRoom({
+      hotelId,
+      roomTypeId: singleRoomTypeId,
+      floorId: testFloorId,
+      roomNumber: `903-${testSuffix}`,
+      status: 'MAINTENANCE',
     });
     maintenanceRoomId = roomM.id;
     createdRoomIds.push(roomM.id);
 
-    // Room D (OUT_OF_SERVICE)
-    const roomOOS = await prisma.room.create({
-      data: {
-        hotelId,
-        roomTypeId: singleRoomTypeId,
-        floorId: testFloorId,
-        roomNumber: `904-${testSuffix}`,
-        status: 'OUT_OF_SERVICE',
-      },
+    const roomOOS = await createRoom({
+      hotelId,
+      roomTypeId: singleRoomTypeId,
+      floorId: testFloorId,
+      roomNumber: `904-${testSuffix}`,
+      status: 'OUT_OF_SERVICE',
     });
     outOfServiceRoomId = roomOOS.id;
     createdRoomIds.push(roomOOS.id);
   });
 
   afterAll(async () => {
-    // Cleanup reservations, folios, rooms, guest
-    if (createdReservationIds.length > 0) {
-      await prisma.folioCharge.deleteMany({
-        where: { folio: { reservationId: { in: createdReservationIds } } },
-      });
-      await prisma.folio.deleteMany({
-        where: { reservationId: { in: createdReservationIds } },
-      });
-      await prisma.reservationGuest.deleteMany({
-        where: { reservationId: { in: createdReservationIds } },
-      });
-      await prisma.reservation.deleteMany({
-        where: { id: { in: createdReservationIds } },
-      });
-    }
-
-    if (createdRoomIds.length > 0) {
-      await prisma.room.deleteMany({
-        where: { id: { in: createdRoomIds } },
-      });
-    }
-
-    if (testGuestId) {
-      await prisma.guest.deleteMany({ where: { id: testGuestId } });
-    }
+    await resetTestData();
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -412,7 +365,8 @@ describe('Phase 4: Availability Search & Transactional Double-Booking Prevention
     it('should cancel reservation via POST /api/reservations/:id/cancel and release room immediately', async () => {
       const res = await request(app)
         .post(`/api/reservations/${modifiableResId}/cancel`)
-        .set('Authorization', `Bearer ${receptionistToken}`);
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({ cancelReason: 'Guest requested cancellation' });
 
       expect(res.status).toBe(200);
       expect(res.body.data.status).toBe('CANCELLED');
@@ -442,13 +396,17 @@ describe('Phase 4: Availability Search & Transactional Double-Booking Prevention
     it('should reject cancelling an already cancelled reservation with 400', async () => {
       const res = await request(app)
         .post(`/api/reservations/${modifiableResId}/cancel`)
-        .set('Authorization', `Bearer ${receptionistToken}`);
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({ cancelReason: 'Duplicate cancel' });
 
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('BAD_REQUEST');
     });
 
     it('should block cancellation of CHECKED_IN or COMPLETED reservations with 400', async () => {
+      const todayStr = todayInHotelTz('Africa/Addis_Ababa');
+      const checkOutStr = addCalendarDays(todayStr, 2);
+
       // Create a reservation, check in, and attempt cancellation
       const newRes = await request(app)
         .post('/api/reservations')
@@ -457,8 +415,8 @@ describe('Phase 4: Availability Search & Transactional Double-Booking Prevention
           guestId: testGuestId,
           roomTypeId: singleRoomTypeId,
           roomId: testRoomBId,
-          checkInDate: '2026-12-26',
-          checkOutDate: '2026-12-28',
+          checkInDate: todayStr,
+          checkOutDate: checkOutStr,
           adults: 1,
         });
 
@@ -476,7 +434,8 @@ describe('Phase 4: Availability Search & Transactional Double-Booking Prevention
       // Attempt to cancel checked-in reservation
       const cancelRes = await request(app)
         .post(`/api/reservations/${resId}/cancel`)
-        .set('Authorization', `Bearer ${receptionistToken}`);
+        .set('Authorization', `Bearer ${receptionistToken}`)
+        .send({ cancelReason: 'Attempt while checked in' });
 
       expect(cancelRes.status).toBe(400);
       expect(cancelRes.body.error.code).toBe('BAD_REQUEST');

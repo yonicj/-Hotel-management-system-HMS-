@@ -162,20 +162,32 @@ export default function DashboardLayout({
     let isMounted = true;
 
     async function verifyAuth() {
-      const activeToken =
-        token ||
-        (typeof window !== 'undefined'
-          ? localStorage.getItem('accessToken')
-          : null);
-
-      if (!activeToken) {
-        router.replace('/login');
-        return;
-      }
+      let activeToken = token;
 
       try {
+        if (!activeToken) {
+          // Attempt silent refresh using httpOnly refresh cookie
+          const refreshRes = await apiClient.post(
+            '/auth/refresh',
+            {},
+            {
+              headers: { 'X-Requested-With': 'XMLHttpRequest' },
+              withCredentials: true,
+            }
+          );
+          const refreshedData = refreshRes.data?.data ?? refreshRes.data;
+          activeToken = refreshedData?.accessToken ?? null;
+        }
+
+        if (!activeToken) {
+          if (isMounted) router.replace('/login');
+          return;
+        }
+
         // Fetch fresh profile & permissions from /api/auth/me
-        const meRes = await apiClient.get('/auth/me');
+        const meRes = await apiClient.get('/auth/me', {
+          headers: { Authorization: `Bearer ${activeToken}` },
+        });
         const freshUser = meRes.data?.data ?? meRes.data;
 
         if (isMounted && freshUser) {
@@ -259,9 +271,8 @@ export default function DashboardLayout({
 
       {/* ─── Role-Aware Sidebar ────────────────────────────────────────────── */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-50 w-64 bg-slate-900 text-slate-300 flex flex-col border-r border-slate-800 transition-transform duration-200 lg:translate-x-0 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className={`fixed top-0 bottom-0 left-0 z-50 w-64 bg-slate-900 text-slate-300 flex flex-col border-r border-slate-800 transition-transform duration-200 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
       >
         {/* Brand Header */}
         <div className="h-16 flex items-center justify-between px-6 border-b border-slate-800 bg-slate-950/40">
@@ -308,11 +319,10 @@ export default function DashboardLayout({
                         router.push(item.href);
                         setSidebarOpen(false);
                       }}
-                      className={`flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all ${
-                        isActive
-                          ? 'bg-emerald-600 text-white shadow-md shadow-emerald-950/40'
-                          : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-                      }`}
+                      className={`flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all ${isActive
+                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-950/40'
+                        : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                        }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
                       <span>{item.label}</span>

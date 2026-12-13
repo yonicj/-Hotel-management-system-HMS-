@@ -1,88 +1,43 @@
 import { test, expect } from '@playwright/test';
 
+const e2eDatabaseUrl =
+  process.env.DATABASE_URL_E2E ||
+  'postgresql://hms_admin:hms_secure_pass@localhost:5432/hms_e2e?schema=public';
+if (!process.env.DATABASE_URL) {
+  process.env.DATABASE_URL = e2eDatabaseUrl;
+}
+
 // Import initialized prisma instance from backend
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { prisma } = require('../../apps/api/dist/config/database');
 
 test.describe('Phase 4 End-to-End Verification: Reservations, Availability & Timeline', () => {
   const testGuestPhone = '+251911223344';
-  let createdReservationId: string | null = null;
 
   test.beforeAll(async () => {
-    try {
-      if (prisma) {
-        // Ensure seeded guest exists
-        let guest = await prisma.guest.findFirst({
-          where: {
-            OR: [
-              { email: 'abebe.e2e@runner.et' },
-              { phone: testGuestPhone },
-            ],
+    if (prisma) {
+      // Ensure seeded guest exists in hms_e2e
+      const guest = await prisma.guest.findFirst({
+        where: {
+          OR: [
+            { email: 'abebe.e2e@runner.et' },
+            { phone: testGuestPhone },
+          ],
+        },
+      });
+
+      if (!guest) {
+        await prisma.guest.create({
+          data: {
+            firstName: 'Abebe',
+            lastName: 'Bikila',
+            phone: testGuestPhone,
+            email: 'abebe.e2e@runner.et',
+            idType: 'PASSPORT',
+            idNumber: 'P-12345678',
           },
         });
-
-        if (!guest) {
-          guest = await prisma.guest.create({
-            data: {
-              firstName: 'Abebe',
-              lastName: 'Bikila',
-              phone: testGuestPhone,
-              email: 'abebe.e2e@runner.et',
-              idType: 'PASSPORT',
-              idNumber: 'P-12345678',
-            },
-          });
-        }
-
-        // Clean up any existing reservations for Room 101 on test dates
-        const existingRes = await prisma.reservation.findMany({
-          where: {
-            room: { roomNumber: '101' },
-            checkInDate: { lte: new Date('2026-12-14') },
-            checkOutDate: { gte: new Date('2026-12-10') },
-          },
-          select: { id: true },
-        });
-
-        if (existingRes.length > 0) {
-          const ids = existingRes.map((r: { id: string }) => r.id);
-          await prisma.folioCharge.deleteMany({
-            where: { folio: { reservationId: { in: ids } } },
-          });
-          await prisma.folio.deleteMany({
-            where: { reservationId: { in: ids } },
-          });
-          await prisma.reservationGuest.deleteMany({
-            where: { reservationId: { in: ids } },
-          });
-          await prisma.reservation.deleteMany({
-            where: { id: { in: ids } },
-          });
-        }
       }
-    } catch (e) {
-      console.warn('Prisma beforeAll cleanup warning:', e);
-    }
-  });
-
-  test.afterAll(async () => {
-    try {
-      if (prisma && createdReservationId) {
-        await prisma.folioCharge.deleteMany({
-          where: { folio: { reservationId: createdReservationId } },
-        });
-        await prisma.folio.deleteMany({
-          where: { reservationId: createdReservationId },
-        });
-        await prisma.reservationGuest.deleteMany({
-          where: { reservationId: createdReservationId },
-        });
-        await prisma.reservation.deleteMany({
-          where: { id: createdReservationId },
-        });
-      }
-    } catch (e) {
-      console.warn('Prisma afterAll cleanup warning:', e);
     }
   });
 
@@ -174,13 +129,6 @@ test.describe('Phase 4 End-to-End Verification: Reservations, Availability & Tim
     const confNumberCell = firstRow.locator('td').first();
     const confNumber = (await confNumberCell.innerText()).trim();
     expect(confNumber.length).toBeGreaterThan(0);
-
-    // Track for DB cleanup
-    const dbRes = await prisma.reservation.findFirst({
-      where: { confirmationNumber: confNumber },
-      select: { id: true },
-    });
-    if (dbRes) createdReservationId = dbRes.id;
 
     // ─────────────────────────────────────────────────────────────────────────
     // 6. Verify New Reservation Appears in Timeline View

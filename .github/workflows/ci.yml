@@ -1,4 +1,4 @@
-﻿name: CI
+name: CI
 
 on:
   push:
@@ -40,6 +40,8 @@ jobs:
       NODE_ENV: test
       PORT: 4000
       DATABASE_URL: postgresql://hms_admin:hms_secure_pass@localhost:5432/hms_db?schema=public
+      DATABASE_URL_TEST: postgresql://hms_admin:hms_secure_pass@localhost:5432/hms_test?schema=public
+      DATABASE_URL_E2E: postgresql://hms_admin:hms_secure_pass@localhost:5432/hms_e2e?schema=public
       REDIS_HOST: localhost
       REDIS_PORT: 6379
       REDIS_URL: redis://localhost:6379
@@ -79,10 +81,12 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      - name: Setup Database (Migrate & Seed)
+      - name: Setup Database (Create Test DB & Migrate Deploy)
         run: |
           pnpm --filter=@ehms/api prisma:generate
-          pnpm --filter=@ehms/api prisma:migrate:deploy
+          node -e "const { PrismaClient } = require('./apps/api/node_modules/@prisma/client'); const u = new URL(process.env.DATABASE_URL_TEST); u.pathname = '/postgres'; u.search = ''; const c = new PrismaClient({ datasources: { db: { url: u.toString() } } }); c.\$queryRawUnsafe(\"SELECT 1 FROM pg_database WHERE datname = 'hms_test'\").then(r => r.length ? null : c.\$executeRawUnsafe('CREATE DATABASE \"hms_test\"')).finally(() => c.\$disconnect());"
+          DATABASE_URL="$DATABASE_URL_TEST" pnpm --filter=@ehms/api prisma:migrate:deploy
+          DATABASE_URL="$DATABASE_URL" pnpm --filter=@ehms/api prisma:migrate:deploy
           pnpm db:seed
 
       - name: Test

@@ -3,12 +3,15 @@ import { AppError } from '../../shared/utils/app-error';
 import { ErrorCode } from '@ehms/types';
 
 export async function getAuditLogs(
+  hotelId: string,
   entityType?: string,
   entityId?: string,
   action?: string,
   userId?: string
 ) {
-  const where: any = {};
+  const where: any = {
+    OR: [{ hotelId }, { hotelId: null, user: { hotelId } }],
+  };
   if (entityType) where.entityType = entityType;
   if (entityId) where.entityId = entityId;
   if (action) where.action = action;
@@ -26,9 +29,12 @@ export async function getAuditLogs(
   });
 }
 
-export async function getAuditLogById(id: string) {
-  const log = await prisma.auditLog.findUnique({
-    where: { id },
+export async function getAuditLogById(id: string, hotelId: string) {
+  const log = await prisma.auditLog.findFirst({
+    where: {
+      id,
+      OR: [{ hotelId }, { hotelId: null, user: { hotelId } }],
+    },
     include: {
       user: {
         select: { id: true, firstName: true, lastName: true, email: true },

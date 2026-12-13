@@ -50,7 +50,7 @@ export function errorHandler(
   if (
     pgCode === '23P01' ||
     errMsg.includes('23P01') ||
-    errMsg.includes('no_overlapping_reservations') ||
+    errMsg.includes('reservations_no_room_overlap') ||
     errMsg.includes('conflicting key value violates exclusion constraint')
   ) {
     const response: ApiErrorResponse = {
@@ -133,16 +133,19 @@ export function errorHandler(
     return;
   }
 
-  // 8. PostgreSQL Trigger Exceptions (P0001 - Append-only / Financial deletion guard)
+  // 8. PostgreSQL Trigger Exceptions (P0001 - Append-only / Financial immutability guards)
   if (
     errMsg.includes('audit_logs is append-only') ||
-    errMsg.includes('Financial records cannot be deleted')
+    errMsg.includes('Financial records cannot be deleted') ||
+    errMsg.includes('Cannot modify immutable financial columns')
   ) {
     const response: ApiErrorResponse = {
       error: {
         code: ErrorCode.FORBIDDEN,
         message: errMsg.includes('audit_logs is append-only')
           ? 'audit_logs is append-only; updates and deletes are forbidden'
+          : errMsg.includes('Cannot modify immutable financial columns')
+          ? 'Financial ledger columns cannot be modified; create a reversal charge instead.'
           : 'Financial records cannot be deleted. Use reversal or refund instead.',
         details: anyErr?.meta ?? null,
       },
