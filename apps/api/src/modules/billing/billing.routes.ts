@@ -9,6 +9,7 @@ import {
   addPaymentSchema,
   addRefundSchema,
   closeFolioSchema,
+  reverseChargeSchema,
 } from './billing.schema';
 
 const router = Router();
@@ -17,7 +18,12 @@ router.use(authenticate);
 router.get('/:id', authorize(PERMISSIONS.BILLING_READ), ctrl.getFolio);
 router.get('/:id/invoice', authorize(PERMISSIONS.BILLING_READ), ctrl.getInvoice);
 router.post('/:id/charges', authorize(PERMISSIONS.BILLING_CREATE), validate(addChargeSchema), ctrl.addCharge);
-router.delete('/:id/charges/:chargeId', authorize(PERMISSIONS.BILLING_DELETE), ctrl.deleteCharge);
+router.post(
+  '/:id/charges/:chargeId/reverse',
+  authorize(PERMISSIONS.BILLING_REVERSE),
+  validate(reverseChargeSchema),
+  ctrl.reverseCharge
+);
 router.post('/:id/payments', authorize(PERMISSIONS.BILLING_CREATE), validate(addPaymentSchema), ctrl.addPayment);
 router.post('/:id/refunds', authorize(PERMISSIONS.BILLING_UPDATE), validate(addRefundSchema), ctrl.addRefund);
 router.post('/:id/close', authorize(PERMISSIONS.BILLING_UPDATE), validate(closeFolioSchema), ctrl.closeFolio);

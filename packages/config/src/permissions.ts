@@ -75,6 +75,7 @@ export const PERMISSIONS = {
   BILLING_CREATE: 'billing:create',
   BILLING_READ: 'billing:read',
   BILLING_UPDATE: 'billing:update',
+  BILLING_REVERSE: 'billing:reverse',
   BILLING_DELETE: 'billing:delete',
 
   // Night Audit

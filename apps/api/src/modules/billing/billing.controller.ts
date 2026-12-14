@@ -22,10 +22,19 @@ export async function addCharge(req: Request, res: Response, next: NextFunction)
   }
 }
 
-export async function deleteCharge(req: Request, res: Response, next: NextFunction) {
+export async function reverseCharge(req: Request, res: Response, next: NextFunction) {
   try {
-    await service.deleteCharge(req.params.id, req.params.chargeId, req.user!.hotelId);
-    sendSuccess(res, null, 'Charge removed');
+    sendCreated(
+      res,
+      await service.reverseCharge(
+        req.params.id,
+        req.params.chargeId,
+        req.body,
+        req.user!.userId,
+        req.user!.hotelId
+      ),
+      'Charge reversed'
+    );
   } catch (e) {
     next(e);
   }

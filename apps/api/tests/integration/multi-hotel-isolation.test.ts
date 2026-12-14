@@ -302,6 +302,12 @@ describe('Multi-Hotel Isolation (Two-Hotel Cross-Tenant Access Must Return 404)'
       .set('Authorization', `Bearer ${tokenA}`);
     expect(delCharge.status).toBe(404);
 
+    const reverseCharge = await request(app)
+      .post(`/api/billing/${folioBId}/charges/${chargeBId}/reverse`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ reason: 'Cross-hotel reversal hack' });
+    expect(reverseCharge.status).toBe(404);
+
     const addPayment = await request(app)
       .post(`/api/billing/${folioBId}/payments`)
       .set('Authorization', `Bearer ${tokenA}`)

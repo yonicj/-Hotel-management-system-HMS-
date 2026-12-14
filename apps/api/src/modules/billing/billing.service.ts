@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { ROLES } from '@ehms/config';
 import { ErrorCode } from '@ehms/types';
-import { Decimal, formatDateOnly, roundMoney } from '@ehms/utils';
+import { Decimal, formatDateOnly, roundMoney, todayInHotelTz } from '@ehms/utils';
 import { prisma } from '../../config/database';
 import { AppError } from '../../shared/utils/app-error';
 import { AUDIT_ACTIONS, recordAuditLog } from '../../shared/utils/audit';
@@ -11,6 +11,7 @@ import {
   AddPaymentInput,
   AddRefundInput,
   CloseFolioInput,
+  ReverseChargeInput,
 } from './billing.schema';
 
 const REFERENCE_REQUIRED_METHODS = new Set(['TELEBIRR', 'CBE_BIRR', 'BANK_TRANSFER']);
@@ -283,20 +284,172 @@ export async function addCharge(
   });
 }
 
-export async function deleteCharge(folioId: string, chargeId: string, hotelId?: string) {
-  await getFolioOrThrow(folioId, hotelId);
-  const charge = await prisma.folioCharge.findFirst({
-    where: { id: chargeId, folioId },
-    select: { id: true },
+async function createChargeReversalRow(
+  tx: Prisma.TransactionClient,
+  original: {
+    id: string;
+    folioId: string;
+    chargeType: any;
+    description: string;
+    quantity: number;
+    unitPrice: any;
+    amount: any;
+  },
+  parentChargeId: string | null,
+  businessDate: Date,
+  reversedBy: string
+) {
+  const reversalAmount = roundMoney(new Decimal(original.amount.toString()).negated());
+  return tx.folioCharge.create({
+    data: {
+      folioId: original.folioId,
+      chargeType: original.chargeType,
+      description: `Reversal of ${original.description}`,
+      quantity: -Math.abs(original.quantity),
+      unitPrice: original.unitPrice,
+      amount: reversalAmount,
+      businessDate,
+      reversesChargeId: original.id,
+      parentChargeId,
+      postingKey: null,
+      postedBy: reversedBy,
+    },
   });
-  if (!charge) {
-    throw new AppError('Charge not found', 404, ErrorCode.NOT_FOUND);
+}
+
+/**
+ * Reverse an open-folio charge (and any child tax lines) by appending counter-entries.
+ * Never modifies or deletes existing ledger rows.
+ */
+export async function reverseCharge(
+  folioId: string,
+  chargeId: string,
+  input: ReverseChargeInput,
+  reversedBy: string,
+  hotelId?: string
+) {
+  const reason = input.reason?.trim();
+  if (!reason) {
+    throw new AppError('Reversal reason is required', 400, ErrorCode.VALIDATION_ERROR);
   }
-  throw new AppError(
-    'Hard deletion of charges is prohibited. Financial records must be voided or adjusted via credit reversal in Phase 6.',
-    400,
-    ErrorCode.BAD_REQUEST
-  );
+
+  return prisma.$transaction(async (tx) => {
+    const folio = await tx.folio.findFirst({
+      where: hotelId
+        ? { id: folioId, reservation: { hotelId } }
+        : { id: folioId },
+      include: {
+        reservation: {
+          select: {
+            id: true,
+            hotelId: true,
+            hotel: { select: { timezone: true } },
+          },
+        },
+      },
+    });
+    if (!folio) {
+      throw new AppError('Folio not found', 404, ErrorCode.NOT_FOUND);
+    }
+    if (folio.status !== 'OPEN') {
+      throw new AppError(
+        'Charges on a closed folio cannot be touched. Corrections after close must go through credit notes.',
+        409,
+        ErrorCode.CONFLICT
+      );
+    }
+
+    // Serialize concurrent reversal attempts on the same charge
+    await tx.$executeRawUnsafe(
+      `SELECT pg_advisory_xact_lock(hashtext($1))`,
+      `reverse-charge:${chargeId}`
+    );
+
+    const originalCharge = await tx.folioCharge.findFirst({
+      where: { id: chargeId, folioId },
+      include: {
+        reversedBy: { select: { id: true } },
+        childCharges: {
+          include: {
+            reversedBy: { select: { id: true } },
+          },
+          orderBy: { postedAt: 'asc' },
+        },
+      },
+    });
+    if (!originalCharge) {
+      throw new AppError('Folio charge not found', 404, ErrorCode.NOT_FOUND);
+    }
+
+    if (originalCharge.reversesChargeId) {
+      throw new AppError(
+        'Cannot reverse a charge that is itself a reversal',
+        409,
+        ErrorCode.CONFLICT
+      );
+    }
+    if (originalCharge.reversedBy) {
+      throw new AppError('Charge has already been reversed', 409, ErrorCode.CONFLICT);
+    }
+
+    const hotelTimezone = folio.reservation.hotel?.timezone || 'Africa/Addis_Ababa';
+    const hotelTodayStr = todayInHotelTz(hotelTimezone);
+    const businessDate = new Date(`${hotelTodayStr}T00:00:00.000Z`);
+
+    const reversal = await createChargeReversalRow(
+      tx,
+      originalCharge,
+      null,
+      businessDate,
+      reversedBy
+    );
+
+    const childReversals = [];
+    for (const child of originalCharge.childCharges) {
+      if (child.reversesChargeId || child.reversedBy) {
+        continue;
+      }
+      const childReversal = await createChargeReversalRow(
+        tx,
+        child,
+        reversal.id,
+        businessDate,
+        reversedBy
+      );
+      childReversals.push(childReversal);
+    }
+
+    await recordAuditLog({
+      hotelId: hotelId ?? folio.reservation.hotelId,
+      userId: reversedBy,
+      action: AUDIT_ACTIONS.CHARGE_REVERSED,
+      entityType: 'FolioCharge',
+      entityId: reversal.id,
+      changes: {
+        folioId,
+        reservationId: folio.reservation.id,
+        originalChargeId: originalCharge.id,
+        reversesChargeId: originalCharge.id,
+        reversalChargeId: reversal.id,
+        chargeType: originalCharge.chargeType,
+        amount: reversal.amount.toString(),
+        businessDate: hotelTodayStr,
+        reason,
+        reversedChildChargeIds: childReversals.map((c) => ({
+          originalChargeId: c.reversesChargeId,
+          reversalChargeId: c.id,
+          chargeType: c.chargeType,
+          amount: c.amount.toString(),
+        })),
+      },
+      tx,
+    });
+
+    return {
+      ...reversal,
+      childReversals,
+    };
+  });
 }
 
 export async function addPayment(

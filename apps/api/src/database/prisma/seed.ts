@@ -161,11 +161,12 @@ async function main() {
     });
   }
 
-  // 5. Accountant: billing read/create/update (NO billing:delete or destructive delete rights), reports read, night audit read/create, reservations/guests read, audit log read
+  // 5. Accountant: billing read/create/update/reverse (NO billing:delete or destructive delete rights), reports read, night audit read/create, reservations/guests read, audit log read
   const accountantPerms = [
     PERMISSIONS.BILLING_READ,
     PERMISSIONS.BILLING_CREATE,
     PERMISSIONS.BILLING_UPDATE,
+    PERMISSIONS.BILLING_REVERSE,
     PERMISSIONS.REPORTS_READ,
     PERMISSIONS.NIGHT_AUDIT_READ,
     PERMISSIONS.NIGHT_AUDIT_CREATE,

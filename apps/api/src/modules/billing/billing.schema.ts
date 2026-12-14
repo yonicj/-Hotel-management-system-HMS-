@@ -61,7 +61,12 @@ export const closeFolioSchema = z
   .optional()
   .default({});
 
+export const reverseChargeSchema = z.object({
+  reason: z.string().trim().min(1, 'Reversal reason is required'),
+});
+
 export type AddChargeInput = z.infer<typeof addChargeSchema>;
 export type AddPaymentInput = z.infer<typeof addPaymentSchema>;
 export type AddRefundInput = z.infer<typeof addRefundSchema>;
 export type CloseFolioInput = z.infer<typeof closeFolioSchema>;
+export type ReverseChargeInput = z.infer<typeof reverseChargeSchema>;

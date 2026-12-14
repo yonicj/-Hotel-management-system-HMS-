@@ -97,6 +97,14 @@ export interface CloseFolioPayload {
   overrideReason?: string;
 }
 
+export interface ReverseChargePayload {
+  reason: string;
+}
+
+export interface ReverseChargeResult extends FolioChargeItem {
+  childReversals?: FolioChargeItem[];
+}
+
 export const createBillingApi = (client: AxiosInstance) => ({
   getFolio: async (folioId: string): Promise<FolioDetail> => {
     const res = await client.get(`/billing/${folioId}`);
@@ -120,6 +128,14 @@ export const createBillingApi = (client: AxiosInstance) => ({
   },
   closeFolio: async (folioId: string, data?: CloseFolioPayload) => {
     const res = await client.post(`/billing/${folioId}/close`, data ?? {});
+    return res.data?.data ?? res.data;
+  },
+  reverseCharge: async (
+    folioId: string,
+    chargeId: string,
+    data: ReverseChargePayload
+  ): Promise<ReverseChargeResult> => {
+    const res = await client.post(`/billing/${folioId}/charges/${chargeId}/reverse`, data);
     return res.data?.data ?? res.data;
   },
 });
