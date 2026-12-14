@@ -1,8 +1,12 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
-if (isTestEnv && process.env.DATABASE_URL_TEST) {
+const isVitest = Boolean(process.env.VITEST);
+const isExplicitE2e =
+  Boolean(process.env.DATABASE_URL_E2E) &&
+  process.env.DATABASE_URL === process.env.DATABASE_URL_E2E;
+
+if (isVitest && !isExplicitE2e && process.env.DATABASE_URL_TEST) {
   // Ensure PrismaClient always connects to the dedicated test database under Vitest
   process.env.DATABASE_URL = process.env.DATABASE_URL_TEST;
 }

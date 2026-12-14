@@ -1,5 +1,26 @@
 import { AxiosInstance } from 'axios';
 
+export interface CompanionGuestPayload {
+  guestId?: string;
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
+  email?: string | null;
+  nationality?: string;
+  idType?: string;
+  idNumber?: string;
+  address?: string;
+  vipLevel?: string;
+}
+
+export interface CheckInPayload {
+  roomId?: string;
+  overrideEarlyCheckIn?: boolean;
+  overrideReason?: string;
+  companions?: CompanionGuestPayload[];
+  companionGuestIds?: string[];
+}
+
 export interface WalkInCheckInPayload {
   guestId?: string;
   guest?: {
@@ -13,6 +34,8 @@ export interface WalkInCheckInPayload {
     address?: string;
     vipLevel?: string;
   };
+  companions?: CompanionGuestPayload[];
+  companionGuestIds?: string[];
   roomTypeId: string;
   roomId: string;
   checkOutDate: string;
@@ -48,8 +71,12 @@ export interface UndoCheckInPayload {
 }
 
 export const createFrontDeskApi = (client: AxiosInstance) => ({
-  checkIn: async (reservationId: string, roomId?: string) => {
-    const res = await client.post(`/front-desk/check-in/${reservationId}`, roomId ? { roomId } : {});
+  checkIn: async (reservationId: string, roomIdOrPayload?: string | CheckInPayload) => {
+    const body =
+      typeof roomIdOrPayload === 'string'
+        ? { roomId: roomIdOrPayload }
+        : (roomIdOrPayload ?? {});
+    const res = await client.post(`/front-desk/check-in/${reservationId}`, body);
     return res.data?.data ?? res.data;
   },
   walkIn: async (data: WalkInCheckInPayload) => {

@@ -1109,6 +1109,10 @@ const frontDeskReservationSelect = {
           firstName: true,
           lastName: true,
           phone: true,
+          email: true,
+          idType: true,
+          idNumber: true,
+          nationality: true,
           vipLevel: true,
         },
       },
@@ -1180,6 +1184,10 @@ export async function getArrivals(
             lastName: primaryGuest.lastName,
             fullName: guestName!,
             phone: primaryGuest.phone,
+            email: primaryGuest.email,
+            idType: primaryGuest.idType,
+            idNumber: primaryGuest.idNumber,
+            nationality: primaryGuest.nationality,
             vipLevel: primaryGuest.vipLevel,
           }
         : null,
@@ -1256,6 +1264,10 @@ export async function getDepartures(
             lastName: primaryGuest.lastName,
             fullName: guestName!,
             phone: primaryGuest.phone,
+            email: primaryGuest.email,
+            idType: primaryGuest.idType,
+            idNumber: primaryGuest.idNumber,
+            nationality: primaryGuest.nationality,
             vipLevel: primaryGuest.vipLevel,
           }
         : null,
@@ -1340,6 +1352,10 @@ export async function getInHouse(
             lastName: primaryGuest.lastName,
             fullName: guestName!,
             phone: primaryGuest.phone,
+            email: primaryGuest.email,
+            idType: primaryGuest.idType,
+            idNumber: primaryGuest.idNumber,
+            nationality: primaryGuest.nationality,
             vipLevel: primaryGuest.vipLevel,
           }
         : null,
@@ -1526,6 +1542,15 @@ export async function getRoomRack(hotelId: string) {
             lastName: currentGuestRow.lastName,
             fullName: `${currentGuestRow.firstName} ${currentGuestRow.lastName}`,
             phone: currentGuestRow.phone,
+          }
+        : null,
+      currentReservationId: currentStay?.id ?? null,
+      currentStay: currentStay
+        ? {
+            reservationId: currentStay.id,
+            confirmationNumber: currentStay.confirmationNumber,
+            checkInDate: formatDateOnly(currentStay.checkInDate),
+            checkOutDate: formatDateOnly(currentStay.checkOutDate),
           }
         : null,
       departureDate: currentStay ? formatDateOnly(currentStay.checkOutDate) : null,

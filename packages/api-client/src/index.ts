@@ -8,6 +8,7 @@ export * from './rate-plans.api';
 export * from './guests.api';
 export * from './folios.api';
 export * from './payments.api';
+export * from './billing.api';
 export * from './front-desk.api';
 
 import { AxiosInstance } from 'axios';
@@ -20,6 +21,7 @@ import { createRatePlansApi } from './rate-plans.api';
 import { createGuestsApi } from './guests.api';
 import { createFoliosApi } from './folios.api';
 import { createPaymentsApi } from './payments.api';
+import { createBillingApi } from './billing.api';
 import { createFrontDeskApi } from './front-desk.api';
 
 export function createEhmsApi(client: AxiosInstance) {
@@ -33,6 +35,7 @@ export function createEhmsApi(client: AxiosInstance) {
     guests: createGuestsApi(client),
     folios: createFoliosApi(client),
     payments: createPaymentsApi(client),
+    billing: createBillingApi(client),
     frontDesk: createFrontDeskApi(client),
   };
 }

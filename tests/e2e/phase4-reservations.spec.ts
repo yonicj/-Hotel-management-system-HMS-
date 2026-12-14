@@ -11,6 +11,19 @@ if (!process.env.DATABASE_URL) {
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { prisma } = require('../../apps/api/dist/config/database');
 
+function addDaysHotelTz(days: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Addis_Ababa',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const y = Number(parts.find((p) => p.type === 'year')?.value);
+  const m = Number(parts.find((p) => p.type === 'month')?.value);
+  const d = Number(parts.find((p) => p.type === 'day')?.value);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
 test.describe('Phase 4 End-to-End Verification: Reservations, Availability & Timeline', () => {
   const testGuestPhone = '+251911223344';
 
@@ -66,11 +79,13 @@ test.describe('Phase 4 End-to-End Verification: Reservations, Availability & Tim
     await expect(page.locator('h1')).toContainText('Reservations & Availability');
 
     // ─────────────────────────────────────────────────────────────────────────
-    // 3. Search Availability for future date range (2026-12-10 to 2026-12-14)
+    // 3. Search Availability for future date range (+16 to +20 days in next window)
     // ─────────────────────────────────────────────────────────────────────────
+    const futureCheckIn = addDaysHotelTz(16);
+    const futureCheckOut = addDaysHotelTz(20);
     const dateInputs = page.locator('input[type="date"]');
-    await dateInputs.nth(0).fill('2026-12-10');
-    await dateInputs.nth(1).fill('2026-12-14');
+    await dateInputs.nth(0).fill(futureCheckIn);
+    await dateInputs.nth(1).fill(futureCheckOut);
 
     await page.click('button:has-text("Check Availability")');
 
@@ -150,8 +165,8 @@ test.describe('Phase 4 End-to-End Verification: Reservations, Availability & Tim
     // 7. Re-search Availability: Room 101 is No Longer Free
     // ─────────────────────────────────────────────────────────────────────────
     // Re-enter the same dates in availability search
-    await dateInputs.nth(0).fill('2026-12-10');
-    await dateInputs.nth(1).fill('2026-12-14');
+    await dateInputs.nth(0).fill(futureCheckIn);
+    await dateInputs.nth(1).fill(futureCheckOut);
     await page.click('button:has-text("Check Availability")');
 
     // Confirm Room 101 is NOT listed among available rooms

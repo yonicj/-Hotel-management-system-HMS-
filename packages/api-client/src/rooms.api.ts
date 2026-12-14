@@ -18,6 +18,7 @@ export interface RoomItem {
   floorId: string;
   roomNumber: string;
   status: RoomStatus;
+  effectiveStatus?: RoomStatus;
   isSmoking: boolean;
   notes?: string | null;
   createdAt?: string;
