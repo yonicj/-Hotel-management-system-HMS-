@@ -395,7 +395,8 @@ describe('Admin Modules Integration (Hotel, Floors, Roles/Permissions, Users, ef
         .get('/api/front-desk/room-rack')
         .set('Authorization', `Bearer ${receptionistToken}`);
       expect(rackRes.status).toBe(200);
-      const rackRoom = rackRes.body.data.find((r: any) => r.id === availRoom.id);
+      const rackRooms = rackRes.body.data.flatMap((floor: any) => floor.rooms);
+      const rackRoom = rackRooms.find((r: any) => r.id === availRoom.id);
       expect(rackRoom.effectiveStatus).toBe('RESERVED');
 
       // Writing RESERVED directly via PUT /api/rooms/:id/status is blocked

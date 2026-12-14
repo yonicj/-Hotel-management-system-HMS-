@@ -116,13 +116,30 @@ export async function postRoomNight(
   // Serialize concurrent postings for the same reservation + night inside PostgreSQL transaction
   await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1))`, postingKey);
 
-  const existing = await tx.folioCharge.findUnique({
-    where: { postingKey },
+  const activeExisting = await tx.folioCharge.findFirst({
+    where: {
+      folio: { reservationId: reservation.id },
+      chargeType: 'ROOM_RATE',
+      businessDate: businessDateObj,
+      reversesChargeId: null,
+      reversedBy: null,
+    },
     select: { id: true },
   });
-  if (existing) {
+  if (activeExisting) {
     return null;
   }
+
+  const keyInUse = await tx.folioCharge.findUnique({
+    where: { postingKey },
+    include: { reversedBy: { select: { id: true } } },
+  });
+  if (keyInUse && !keyInUse.reversedBy) {
+    return null;
+  }
+  const finalPostingKey = keyInUse
+    ? `${postingKey}:repost:${Date.now()}`
+    : postingKey;
 
   const { rateDecimal } = await getNightlyRateForDate(
     tx,
@@ -145,7 +162,7 @@ export async function postRoomNight(
       unitPrice: nightlyRate,
       amount: nightlyRate,
       businessDate: businessDateObj,
-      postingKey,
+      postingKey: finalPostingKey,
       postedBy: userId,
     },
   });
@@ -161,7 +178,7 @@ export async function postRoomNight(
       reservationId: reservation.id,
       chargeType: 'ROOM_RATE',
       businessDate: businessDateStr,
-      postingKey,
+      postingKey: finalPostingKey,
       amount: nightlyRate.toString(),
     },
     tx,

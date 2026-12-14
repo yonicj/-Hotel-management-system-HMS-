@@ -10,6 +10,14 @@ export async function getReservations(req: Request, res: Response, next: NextFun
     sendPaginated(res, reservations, pagination);
   } catch (e) { next(e); }
 }
+export async function getExpiredHolds(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { reservations, pagination } = await service.getExpiredHolds(
+      req.user!.hotelId, req.query.page, req.query.limit
+    );
+    sendPaginated(res, reservations, pagination);
+  } catch (e) { next(e); }
+}
 export async function getReservationById(req: Request, res: Response, next: NextFunction) {
   try { sendSuccess(res, await service.getReservationById(req.params.id, req.user!.hotelId)); } catch (e) { next(e); }
 }

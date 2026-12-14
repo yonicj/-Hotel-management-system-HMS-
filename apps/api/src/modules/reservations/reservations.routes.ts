@@ -15,6 +15,7 @@ const router = Router();
 router.use(authenticate);
 
 router.get('/', authorize(PERMISSIONS.RESERVATIONS_READ), ctrl.getReservations);
+router.get('/expired-holds', authorize(PERMISSIONS.RESERVATIONS_READ), ctrl.getExpiredHolds);
 router.get('/:id', authorize(PERMISSIONS.RESERVATIONS_READ), ctrl.getReservationById);
 router.post(
   '/',

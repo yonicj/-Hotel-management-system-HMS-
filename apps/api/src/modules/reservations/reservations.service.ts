@@ -192,6 +192,39 @@ export async function getReservations(
   return { reservations, pagination: buildPaginationMeta(page, limit, total) };
 }
 
+export async function getExpiredHolds(
+  hotelId: string,
+  rawPage?: unknown,
+  rawLimit?: unknown
+) {
+  const { page, limit } = parsePaginationParams(rawPage, rawLimit, 200);
+  const skip = getSkip(page, limit);
+  const now = new Date();
+
+  const where: Prisma.ReservationWhereInput = {
+    hotelId,
+    status: 'PENDING',
+    holdExpiresAt: { not: null, lte: now },
+  };
+
+  const [reservations, total] = await Promise.all([
+    prisma.reservation.findMany({
+      where,
+      include: {
+        room: true,
+        roomType: true,
+        reservationGuests: { include: { guest: true }, where: { isPrimary: true } },
+      },
+      skip,
+      take: limit,
+      orderBy: { holdExpiresAt: 'asc' },
+    }),
+    prisma.reservation.count({ where }),
+  ]);
+
+  return { reservations, pagination: buildPaginationMeta(page, limit, total) };
+}
+
 export async function getReservationById(id: string, hotelId?: string) {
   const r = await prisma.reservation.findFirst({
     where: hotelId ? { id, hotelId } : { id },

@@ -66,7 +66,45 @@ export const checkOutSchema = z.object({
   overrideReason: z.string().optional(),
 });
 
+export const frontDeskListQuerySchema = z.object({
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Valid date (YYYY-MM-DD) is required')
+    .optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+
+export const extendStaySchema = z.object({
+  newCheckOutDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Valid new check-out date (YYYY-MM-DD) is required'),
+});
+
+export const shortenStaySchema = z.object({
+  newCheckOutDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Valid new check-out date (YYYY-MM-DD) is required'),
+  reason: z.string().optional(),
+});
+
+export const moveRoomSchema = z.object({
+  toRoomId: z.string().uuid('Valid target room ID is required'),
+  reason: z.string().trim().min(1, 'Reason for room move is required'),
+  keepOldRate: z.boolean().optional().default(false),
+  keepOldRateReason: z.string().optional(),
+  overrideReason: z.string().optional(),
+});
+
+export const undoCheckInSchema = z.object({
+  reason: z.string().optional(),
+});
+
 export type CompanionGuestInput = z.infer<typeof companionGuestInputSchema>;
 export type CheckInInput = z.infer<typeof checkInSchema>;
 export type WalkInCheckInInput = z.infer<typeof walkInCheckInSchema>;
 export type CheckOutInput = z.infer<typeof checkOutSchema>;
+export type ExtendStayInput = z.infer<typeof extendStaySchema>;
+export type ShortenStayInput = z.infer<typeof shortenStaySchema>;
+export type MoveRoomInput = z.infer<typeof moveRoomSchema>;
+export type UndoCheckInInput = z.infer<typeof undoCheckInSchema>;

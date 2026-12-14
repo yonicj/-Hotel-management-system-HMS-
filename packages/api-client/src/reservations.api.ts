@@ -124,6 +124,18 @@ export const createReservationsApi = (client: AxiosInstance) => ({
     const res = await client.get(`/reservations/${id}`);
     return res.data?.data ?? res.data;
   },
+  getExpiredHolds: async (params?: { page?: number; limit?: number }): Promise<ReservationListResult> => {
+    const res = await client.get('/reservations/expired-holds', { params });
+    const payload = res.data;
+    const reservations = Array.isArray(payload?.data) ? payload.data : [];
+    const pagination = payload?.pagination || {
+      page: params?.page || 1,
+      limit: params?.limit || 20,
+      total: reservations.length,
+      totalPages: 1,
+    };
+    return { reservations, pagination };
+  },
   create: async (data: CreateReservationInput): Promise<ReservationItem> => {
     const res = await client.post('/reservations', data);
     return res.data?.data ?? res.data;

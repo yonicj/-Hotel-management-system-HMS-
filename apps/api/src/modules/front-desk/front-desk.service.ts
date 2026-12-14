@@ -1,16 +1,21 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database';
 import { AppError } from '../../shared/utils/app-error';
-import { ErrorCode } from '@ehms/types';
+import { ErrorCode, RoomStatus } from '@ehms/types';
 import {
+  addCalendarDays,
+  buildPaginationMeta,
   Decimal,
   eachNightDate,
   formatDateOnly,
   generateConfirmationNumber,
+  getSkip,
+  nightsBetween,
+  parsePaginationParams,
   roundMoney,
 } from '@ehms/utils';
 import { recordAuditLog, AUDIT_ACTIONS } from '../../shared/utils/audit';
-import { computeRate } from '../rate-plans/rate-plans.service';
+import { computeRate, getNightlyRateForDate } from '../rate-plans/rate-plans.service';
 import {
   assertAndLogBalanceOverride,
   calculateFolioBalance,
@@ -19,13 +24,16 @@ import {
 import { emitReservationCheckedIn, emitReservationCheckedOut } from '../../shared/events/reservation.events';
 import { createPostCommitEventDispatcher } from '../../shared/events/room-status.events';
 import {
+  activeArrivingHoldFilter,
   activeReservationFilter,
   expireOverlappingHoldsForRoom,
   hasOpenMaintenanceReport,
+  OPEN_MAINTENANCE_STATUSES,
 } from '../../shared/utils/availability';
 import {
   attachEffectiveStatus,
   computeEffectiveStatus,
+  computeRoomEffectiveStatus,
 } from '../../shared/utils/effective-status';
 import { getHotelToday } from '../../shared/utils/hotel-date';
 import {
@@ -33,6 +41,10 @@ import {
   CompanionGuestInput,
   WalkInCheckInInput,
   CheckOutInput,
+  ExtendStayInput,
+  ShortenStayInput,
+  MoveRoomInput,
+  UndoCheckInInput,
 } from './front-desk.schema';
 import { ROLES } from '@ehms/config';
 
@@ -1033,58 +1045,1610 @@ export async function checkOut(
   }
 }
 
-export async function getArrivals(hotelId: string, date?: string) {
-  const targetDate = date || (await getHotelToday(hotelId)).todayDateStr;
-  return prisma.reservation.findMany({
-    where: { hotelId, checkInDate: new Date(targetDate), status: { in: ['CONFIRMED', 'PENDING'] } },
-    include: {
-      room: true,
-      roomType: true,
-      reservationGuests: { include: { guest: true }, where: { isPrimary: true } },
-    },
-    orderBy: { checkInDate: 'asc' },
-  });
+function summarizeOpenFolios(
+  openFolios: Array<{
+    charges: Array<{ amount: any }>;
+    payments: Array<{ amount: any; status: string }>;
+    refunds?: Array<{ amount: any; status?: string }>;
+  }>
+) {
+  let totalCharges = new Decimal(0);
+  let totalPayments = new Decimal(0);
+  let totalRefunds = new Decimal(0);
+  let balance = new Decimal(0);
+
+  for (const folio of openFolios) {
+    const res = calculateFolioBalance(folio);
+    totalCharges = totalCharges.plus(res.totalCharges);
+    totalPayments = totalPayments.plus(res.totalPayments);
+    totalRefunds = totalRefunds.plus(res.totalRefunds);
+    balance = balance.plus(res.balance);
+  }
+
+  return {
+    totalCharges: roundMoney(totalCharges),
+    depositPaid: roundMoney(totalPayments.minus(totalRefunds)),
+    balance: roundMoney(balance),
+    openFoliosCount: openFolios.length,
+  };
 }
 
-export async function getDepartures(hotelId: string, date?: string) {
-  const targetDate = date || (await getHotelToday(hotelId)).todayDateStr;
-  return prisma.reservation.findMany({
-    where: { hotelId, checkOutDate: new Date(targetDate), status: 'CHECKED_IN' },
-    include: {
-      room: true,
-      roomType: true,
-      reservationGuests: { include: { guest: true }, where: { isPrimary: true } },
+const frontDeskReservationSelect = {
+  id: true,
+  confirmationNumber: true,
+  status: true,
+  checkInDate: true,
+  checkOutDate: true,
+  actualCheckIn: true,
+  adults: true,
+  children: true,
+  source: true,
+  specialRequests: true,
+  totalAmount: true,
+  room: {
+    select: {
+      id: true,
+      roomNumber: true,
+      status: true,
     },
-    orderBy: { checkOutDate: 'asc' },
+  },
+  roomType: {
+    select: {
+      id: true,
+      name: true,
+      baseRate: true,
+    },
+  },
+  reservationGuests: {
+    where: { isPrimary: true },
+    take: 1,
+    select: {
+      guest: {
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          phone: true,
+          vipLevel: true,
+        },
+      },
+    },
+  },
+  folios: {
+    where: { status: 'OPEN' as const },
+    select: {
+      id: true,
+      folioNumber: true,
+      status: true,
+      charges: { select: { amount: true } },
+      payments: { select: { amount: true, status: true } },
+      refunds: { select: { amount: true, status: true } },
+    },
+  },
+} as const;
+
+export async function getArrivals(
+  hotelId: string,
+  date?: string,
+  rawPage?: unknown,
+  rawLimit?: unknown
+) {
+  const targetDate = date || (await getHotelToday(hotelId)).todayDateStr;
+  const { page, limit } = parsePaginationParams(rawPage, rawLimit, 100);
+  const skip = getSkip(page, limit);
+  const now = new Date();
+
+  const where: Prisma.ReservationWhereInput = {
+    hotelId,
+    checkInDate: new Date(targetDate),
+    ...activeArrivingHoldFilter(now),
+  };
+
+  const [rows, total] = await Promise.all([
+    prisma.reservation.findMany({
+      where,
+      select: frontDeskReservationSelect,
+      orderBy: [{ checkInDate: 'asc' }, { createdAt: 'asc' }],
+      skip,
+      take: limit,
+    }),
+    prisma.reservation.count({ where }),
+  ]);
+
+  const assignedRooms = rows
+    .map((r) => r.room)
+    .filter((r): r is NonNullable<typeof r> => Boolean(r));
+  const roomsWithEff = await attachEffectiveStatus(assignedRooms, hotelId);
+  const effByRoomId = new Map(roomsWithEff.map((r) => [r.id, r.effectiveStatus]));
+
+  const items = rows.map((r) => {
+    const primaryGuest = r.reservationGuests[0]?.guest ?? null;
+    const guestName = primaryGuest ? `${primaryGuest.firstName} ${primaryGuest.lastName}` : null;
+    const financial = summarizeOpenFolios(r.folios);
+
+    return {
+      id: r.id,
+      confirmationNumber: r.confirmationNumber,
+      status: r.status,
+      checkInDate: formatDateOnly(r.checkInDate),
+      checkOutDate: formatDateOnly(r.checkOutDate),
+      nights: nightsBetween(r.checkInDate, r.checkOutDate),
+      guest: primaryGuest
+        ? {
+            id: primaryGuest.id,
+            firstName: primaryGuest.firstName,
+            lastName: primaryGuest.lastName,
+            fullName: guestName!,
+            phone: primaryGuest.phone,
+            vipLevel: primaryGuest.vipLevel,
+          }
+        : null,
+      guestName,
+      guestPhone: primaryGuest?.phone ?? null,
+      room: r.room
+        ? {
+            id: r.room.id,
+            roomNumber: r.room.roomNumber,
+            status: r.room.status,
+            effectiveStatus: effByRoomId.get(r.room.id) ?? r.room.status,
+          }
+        : null,
+      roomType: r.roomType
+        ? {
+            id: r.roomType.id,
+            name: r.roomType.name,
+            baseRate: roundMoney(new Decimal(r.roomType.baseRate.toString())),
+          }
+        : null,
+      depositPaid: financial.depositPaid,
+      balance: financial.balance,
+      totalAmount: roundMoney(new Decimal(r.totalAmount.toString())),
+    };
   });
+
+  return { items, pagination: buildPaginationMeta(page, limit, total) };
 }
 
-export async function getInHouse(hotelId: string) {
-  return prisma.reservation.findMany({
-    where: { hotelId, status: 'CHECKED_IN' },
-    include: {
-      room: true,
-      roomType: true,
-      reservationGuests: { include: { guest: true }, where: { isPrimary: true } },
-    },
+export async function getDepartures(
+  hotelId: string,
+  date?: string,
+  rawPage?: unknown,
+  rawLimit?: unknown
+) {
+  const targetDate = date || (await getHotelToday(hotelId)).todayDateStr;
+  const { page, limit } = parsePaginationParams(rawPage, rawLimit, 100);
+  const skip = getSkip(page, limit);
+
+  const where: Prisma.ReservationWhereInput = {
+    hotelId,
+    checkOutDate: new Date(targetDate),
+    status: 'CHECKED_IN',
+  };
+
+  const [rows, total] = await Promise.all([
+    prisma.reservation.findMany({
+      where,
+      select: frontDeskReservationSelect,
+      orderBy: [{ checkOutDate: 'asc' }, { actualCheckIn: 'asc' }],
+      skip,
+      take: limit,
+    }),
+    prisma.reservation.count({ where }),
+  ]);
+
+  const items = rows.map((r) => {
+    const primaryGuest = r.reservationGuests[0]?.guest ?? null;
+    const guestName = primaryGuest ? `${primaryGuest.firstName} ${primaryGuest.lastName}` : null;
+    const financial = summarizeOpenFolios(r.folios);
+
+    return {
+      id: r.id,
+      confirmationNumber: r.confirmationNumber,
+      status: r.status,
+      checkInDate: formatDateOnly(r.checkInDate),
+      checkOutDate: formatDateOnly(r.checkOutDate),
+      departureDate: formatDateOnly(r.checkOutDate),
+      nights: nightsBetween(r.checkInDate, r.checkOutDate),
+      guest: primaryGuest
+        ? {
+            id: primaryGuest.id,
+            firstName: primaryGuest.firstName,
+            lastName: primaryGuest.lastName,
+            fullName: guestName!,
+            phone: primaryGuest.phone,
+            vipLevel: primaryGuest.vipLevel,
+          }
+        : null,
+      guestName,
+      guestPhone: primaryGuest?.phone ?? null,
+      room: r.room
+        ? {
+            id: r.room.id,
+            roomNumber: r.room.roomNumber,
+            status: r.room.status,
+          }
+        : null,
+      roomType: r.roomType
+        ? {
+            id: r.roomType.id,
+            name: r.roomType.name,
+            baseRate: roundMoney(new Decimal(r.roomType.baseRate.toString())),
+          }
+        : null,
+      totalCharges: financial.totalCharges,
+      depositPaid: financial.depositPaid,
+      balance: financial.balance,
+      openFoliosCount: financial.openFoliosCount,
+    };
   });
+
+  return { items, pagination: buildPaginationMeta(page, limit, total) };
+}
+
+export async function getInHouse(
+  hotelId: string,
+  rawPage?: unknown,
+  rawLimit?: unknown
+) {
+  const { page, limit } = parsePaginationParams(rawPage, rawLimit, 100);
+  const skip = getSkip(page, limit);
+
+  const where: Prisma.ReservationWhereInput = {
+    hotelId,
+    status: 'CHECKED_IN',
+  };
+
+  const [rows, total, openMaintRooms] = await Promise.all([
+    prisma.reservation.findMany({
+      where,
+      select: frontDeskReservationSelect,
+      orderBy: [{ checkOutDate: 'asc' }, { actualCheckIn: 'desc' }],
+      skip,
+      take: limit,
+    }),
+    prisma.reservation.count({ where }),
+    prisma.maintenanceReport.findMany({
+      where: {
+        room: { hotelId },
+        status: { in: OPEN_MAINTENANCE_STATUSES },
+      },
+      select: { roomId: true },
+      distinct: ['roomId'],
+    }),
+  ]);
+
+  const openMaintRoomIds = new Set(openMaintRooms.map((m) => m.roomId));
+
+  const items = rows.map((r) => {
+    const primaryGuest = r.reservationGuests[0]?.guest ?? null;
+    const guestName = primaryGuest ? `${primaryGuest.firstName} ${primaryGuest.lastName}` : null;
+    const financial = summarizeOpenFolios(r.folios);
+
+    return {
+      id: r.id,
+      confirmationNumber: r.confirmationNumber,
+      status: r.status,
+      checkInDate: formatDateOnly(r.checkInDate),
+      checkOutDate: formatDateOnly(r.checkOutDate),
+      departureDate: formatDateOnly(r.checkOutDate),
+      actualCheckIn: r.actualCheckIn,
+      nights: nightsBetween(r.checkInDate, r.checkOutDate),
+      guest: primaryGuest
+        ? {
+            id: primaryGuest.id,
+            firstName: primaryGuest.firstName,
+            lastName: primaryGuest.lastName,
+            fullName: guestName!,
+            phone: primaryGuest.phone,
+            vipLevel: primaryGuest.vipLevel,
+          }
+        : null,
+      guestName,
+      guestPhone: primaryGuest?.phone ?? null,
+      room: r.room
+        ? {
+            id: r.room.id,
+            roomNumber: r.room.roomNumber,
+            status: r.room.status,
+          }
+        : null,
+      roomType: r.roomType
+        ? {
+            id: r.roomType.id,
+            name: r.roomType.name,
+            baseRate: roundMoney(new Decimal(r.roomType.baseRate.toString())),
+          }
+        : null,
+      totalCharges: financial.totalCharges,
+      depositPaid: financial.depositPaid,
+      balance: financial.balance,
+      openFoliosCount: financial.openFoliosCount,
+      hasOpenMaintenance: Boolean(r.room && openMaintRoomIds.has(r.room.id)),
+    };
+  });
+
+  return { items, pagination: buildPaginationMeta(page, limit, total) };
 }
 
 export async function getRoomRack(hotelId: string) {
-  const rooms = await prisma.room.findMany({
-    where: { hotelId },
-    include: {
-      roomType: true,
-      floor: true,
-      reservations: {
-        where: { status: { in: ['CONFIRMED', 'CHECKED_IN', 'PENDING'] } },
-        include: {
-          reservationGuests: { include: { guest: true }, where: { isPrimary: true } },
-        },
-        take: 1,
+  const { todayUtcDate, todayDateStr } = await getHotelToday(hotelId);
+  const now = new Date();
+
+  const [rooms, activeReservations, openMaintRooms, openHkTasks] = await Promise.all([
+    prisma.room.findMany({
+      where: { hotelId },
+      select: {
+        id: true,
+        roomNumber: true,
+        status: true,
+        isSmoking: true,
+        floorId: true,
+        roomTypeId: true,
+        floor: { select: { id: true, floorNumber: true, name: true } },
+        roomType: { select: { id: true, name: true, baseRate: true, maxOccupancy: true } },
       },
-    },
-    orderBy: [{ floor: { floorNumber: 'asc' } }, { roomNumber: 'asc' }],
+      orderBy: [{ floor: { floorNumber: 'asc' } }, { roomNumber: 'asc' }],
+    }),
+    prisma.reservation.findMany({
+      where: {
+        hotelId,
+        roomId: { not: null },
+        OR: [
+          { status: 'CHECKED_IN' },
+          {
+            ...activeArrivingHoldFilter(now),
+            checkInDate: { gte: todayUtcDate },
+          },
+        ],
+      },
+      select: {
+        id: true,
+        roomId: true,
+        confirmationNumber: true,
+        status: true,
+        checkInDate: true,
+        checkOutDate: true,
+        reservationGuests: {
+          where: { isPrimary: true },
+          take: 1,
+          select: {
+            guest: {
+              select: { id: true, firstName: true, lastName: true, phone: true },
+            },
+          },
+        },
+      },
+      orderBy: [{ checkInDate: 'asc' }],
+    }),
+    prisma.maintenanceReport.findMany({
+      where: {
+        room: { hotelId },
+        status: { in: OPEN_MAINTENANCE_STATUSES },
+      },
+      select: { roomId: true },
+      distinct: ['roomId'],
+    }),
+    prisma.housekeepingTask.findMany({
+      where: {
+        room: { hotelId },
+        status: { in: ['PENDING', 'IN_PROGRESS'] },
+      },
+      select: {
+        id: true,
+        roomId: true,
+        status: true,
+        taskType: true,
+        priority: true,
+        scheduledDate: true,
+      },
+      orderBy: [{ scheduledDate: 'asc' }, { createdAt: 'desc' }],
+    }),
+  ]);
+
+  const openMaintSet = new Set(openMaintRooms.map((m) => m.roomId));
+
+  const checkedInByRoom = new Map<string, (typeof activeReservations)[number]>();
+  const nextArrivalByRoom = new Map<string, (typeof activeReservations)[number]>();
+  const arrivingTodayCountByRoom = new Map<string, number>();
+
+  for (const res of activeReservations) {
+    const rId = res.roomId;
+    if (!rId) continue;
+
+    if (res.status === 'CHECKED_IN') {
+      if (!checkedInByRoom.has(rId)) checkedInByRoom.set(rId, res);
+    } else {
+      if (!nextArrivalByRoom.has(rId)) nextArrivalByRoom.set(rId, res);
+      if (formatDateOnly(res.checkInDate) === todayDateStr) {
+        arrivingTodayCountByRoom.set(rId, (arrivingTodayCountByRoom.get(rId) ?? 0) + 1);
+      }
+    }
+  }
+
+  const openTaskByRoom = new Map<string, (typeof openHkTasks)[number]>();
+  for (const task of openHkTasks) {
+    if (!openTaskByRoom.has(task.roomId)) {
+      openTaskByRoom.set(task.roomId, task);
+    }
+  }
+
+  const floorGroupsMap = new Map<
+    string,
+    {
+      floorId: string;
+      floorNumber: number;
+      floorName: string | null;
+      rooms: any[];
+    }
+  >();
+
+  for (const room of rooms) {
+    const floorId = room.floor.id;
+    let group = floorGroupsMap.get(floorId);
+    if (!group) {
+      group = {
+        floorId,
+        floorNumber: room.floor.floorNumber,
+        floorName: room.floor.name,
+        rooms: [],
+      };
+      floorGroupsMap.set(floorId, group);
+    }
+
+    const effectiveStatus = computeEffectiveStatus(
+      room.status,
+      arrivingTodayCountByRoom.get(room.id) ?? 0
+    );
+    const currentStay = checkedInByRoom.get(room.id) ?? null;
+    const currentGuestRow = currentStay?.reservationGuests[0]?.guest ?? null;
+    const nextRes = nextArrivalByRoom.get(room.id) ?? null;
+    const nextGuestRow = nextRes?.reservationGuests[0]?.guest ?? null;
+    const openTask = openTaskByRoom.get(room.id) ?? null;
+
+    group.rooms.push({
+      id: room.id,
+      roomNumber: room.roomNumber,
+      floorId: room.floorId,
+      roomTypeId: room.roomTypeId,
+      isSmoking: room.isSmoking,
+      roomType: {
+        id: room.roomType.id,
+        name: room.roomType.name,
+        baseRate: roundMoney(new Decimal(room.roomType.baseRate.toString())),
+        maxOccupancy: room.roomType.maxOccupancy,
+      },
+      status: room.status,
+      effectiveStatus,
+      currentGuest: currentGuestRow
+        ? {
+            id: currentGuestRow.id,
+            firstName: currentGuestRow.firstName,
+            lastName: currentGuestRow.lastName,
+            fullName: `${currentGuestRow.firstName} ${currentGuestRow.lastName}`,
+            phone: currentGuestRow.phone,
+          }
+        : null,
+      departureDate: currentStay ? formatDateOnly(currentStay.checkOutDate) : null,
+      nextArrival: nextRes
+        ? {
+            reservationId: nextRes.id,
+            confirmationNumber: nextRes.confirmationNumber,
+            arrivalDate: formatDateOnly(nextRes.checkInDate),
+            status: nextRes.status,
+            guestName: nextGuestRow ? `${nextGuestRow.firstName} ${nextGuestRow.lastName}` : null,
+          }
+        : null,
+      hasOpenMaintenance: openMaintSet.has(room.id),
+      openHousekeepingTaskStatus: openTask?.status ?? null,
+    });
+  }
+
+  return Array.from(floorGroupsMap.values());
+}
+
+export async function getSummary(hotelId: string) {
+  const { todayDateStr, todayUtcDate } = await getHotelToday(hotelId);
+  const now = new Date();
+
+  const [
+    arrivals,
+    departures,
+    inHouse,
+    rooms,
+    arrivingTodayRooms,
+    auditLogs,
+    oldestPastCheckedIn,
+  ] = await Promise.all([
+    prisma.reservation.count({
+      where: {
+        hotelId,
+        checkInDate: todayUtcDate,
+        ...activeArrivingHoldFilter(now),
+      },
+    }),
+    prisma.reservation.count({
+      where: {
+        hotelId,
+        checkOutDate: todayUtcDate,
+        status: 'CHECKED_IN',
+      },
+    }),
+    prisma.reservation.count({
+      where: { hotelId, status: 'CHECKED_IN' },
+    }),
+    prisma.room.findMany({
+      where: { hotelId },
+      select: { id: true, status: true },
+    }),
+    prisma.reservation.findMany({
+      where: {
+        hotelId,
+        roomId: { not: null },
+        checkInDate: todayUtcDate,
+        ...activeArrivingHoldFilter(now),
+      },
+      select: { roomId: true },
+    }),
+    prisma.nightAuditLog.findMany({
+      where: { hotelId },
+      orderBy: { auditDate: 'asc' },
+      select: { auditDate: true, status: true },
+    }),
+    prisma.reservation.findFirst({
+      where: {
+        hotelId,
+        status: 'CHECKED_IN',
+        checkInDate: { lt: todayUtcDate },
+      },
+      orderBy: { checkInDate: 'asc' },
+      select: { checkInDate: true },
+    }),
+  ]);
+
+  const arrivingRoomSet = new Set(
+    arrivingTodayRooms.map((r) => r.roomId).filter((id): id is string => Boolean(id))
+  );
+
+  const roomsByEffectiveStatus: Record<RoomStatus, number> = {
+    AVAILABLE: 0,
+    RESERVED: 0,
+    OCCUPIED: 0,
+    CLEANING: 0,
+    DIRTY: 0,
+    MAINTENANCE: 0,
+    OUT_OF_SERVICE: 0,
+  };
+
+  let roomsToClean = 0;
+  for (const room of rooms) {
+    const eff = computeEffectiveStatus(room.status, arrivingRoomSet.has(room.id) ? 1 : 0);
+    roomsByEffectiveStatus[eff] = (roomsByEffectiveStatus[eff] ?? 0) + 1;
+    if (room.status === 'DIRTY' || room.status === 'CLEANING') {
+      roomsToClean += 1;
+    }
+  }
+
+  // Compute oldest unaudited night (< todayDateStr)
+  const auditedDates = new Set<string>();
+  const incompleteDates: string[] = [];
+  let maxAuditedDate: string | null = null;
+
+  for (const log of auditLogs) {
+    const dateStr = formatDateOnly(log.auditDate);
+    if (log.status === 'COMPLETED' || log.status === 'COMPLETED_WITH_ERRORS') {
+      auditedDates.add(dateStr);
+      if (!maxAuditedDate || dateStr > maxAuditedDate) {
+        maxAuditedDate = dateStr;
+      }
+    } else if (dateStr < todayDateStr) {
+      incompleteDates.push(dateStr);
+    }
+  }
+
+  const yesterdayStr = addCalendarDays(todayDateStr, -1);
+  const candidates: string[] = [];
+  if (incompleteDates.length > 0) candidates.push(incompleteDates[0]);
+  if (oldestPastCheckedIn) candidates.push(formatDateOnly(oldestPastCheckedIn.checkInDate));
+  if (maxAuditedDate && maxAuditedDate < yesterdayStr) {
+    candidates.push(addCalendarDays(maxAuditedDate, 1));
+  }
+
+  let oldestUnauditedNightDate: string | null = null;
+  if (candidates.length > 0) {
+    candidates.sort();
+    let cursor = candidates[0];
+    let guard = 0;
+    while (cursor <= yesterdayStr && guard < 3660) {
+      if (!auditedDates.has(cursor)) {
+        oldestUnauditedNightDate = cursor;
+        break;
+      }
+      cursor = addCalendarDays(cursor, 1);
+      guard += 1;
+    }
+  }
+
+  return {
+    date: todayDateStr,
+    arrivals,
+    departures,
+    inHouse,
+    roomsByEffectiveStatus,
+    roomsToClean,
+    oldestUnauditedNightDate,
+  };
+}
+
+// ─── In-House Stay Modifications & Undo Check-In ─────────────────────────────
+
+const VALID_STORED_ROOM_STATUSES = new Set<RoomStatus>([
+  'AVAILABLE',
+  'RESERVED',
+  'OCCUPIED',
+  'CLEANING',
+  'DIRTY',
+  'MAINTENANCE',
+  'OUT_OF_SERVICE',
+]);
+
+async function isManagerOrAdminRole(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  userRole?: string
+): Promise<{ allowed: boolean; effectiveRole?: string }> {
+  const callerUser = await tx.user.findUnique({
+    where: { id: userId },
+    include: { role: true },
   });
-  return attachEffectiveStatus(rooms, hotelId);
+  const effectiveRole = callerUser?.role?.name || userRole;
+  const allowedRoles = [ROLES.HOTEL_MANAGER, ROLES.SUPER_ADMIN, 'SUPER_ADMIN'];
+  return {
+    allowed: Boolean(effectiveRole && allowedRoles.includes(effectiveRole)),
+    effectiveRole,
+  };
+}
+
+function resolveChargeNightDateStr(charge: {
+  businessDate: Date | null;
+  postingKey: string | null;
+}): string | null {
+  if (charge.businessDate) {
+    return formatDateOnly(charge.businessDate);
+  }
+  if (charge.postingKey) {
+    const match = charge.postingKey.match(/^room:[^:]+:(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+  }
+  return null;
+}
+
+function mapPostedRoomNights(
+  folios: Array<{
+    charges: Array<{
+      id: string;
+      folioId: string;
+      chargeType: string;
+      description: string;
+      quantity: number;
+      unitPrice: any;
+      amount: any;
+      businessDate: Date | null;
+      postingKey: string | null;
+      reversesChargeId: string | null;
+      reversedBy?: { id: string } | null;
+    }>;
+  }>
+) {
+  const byNight = new Map<string, { id: string; folioId: string; amount: Decimal }>();
+  for (const folio of folios) {
+    for (const charge of folio.charges) {
+      if (charge.chargeType !== 'ROOM_RATE') continue;
+      if (charge.reversesChargeId || charge.reversedBy) continue;
+      const nightStr = resolveChargeNightDateStr(charge);
+      if (nightStr) {
+        byNight.set(nightStr, {
+          id: charge.id,
+          folioId: charge.folioId,
+          amount: new Decimal(charge.amount.toString()),
+        });
+      }
+    }
+  }
+  return byNight;
+}
+
+async function computeProjectedStayTotalDecimal(
+  tx: Prisma.TransactionClient,
+  params: {
+    hotelId: string;
+    roomTypeId: string;
+    ratePlanId: string | null;
+    checkInStr: string;
+    checkOutStr: string;
+    postedByNight: Map<string, { amount: Decimal }>;
+  }
+) {
+  const nights = eachNightDate(params.checkInStr, params.checkOutStr);
+  const cachedRoomType = await tx.roomType.findFirst({
+    where: { id: params.roomTypeId, hotelId: params.hotelId },
+  });
+  let total = new Decimal(0);
+
+  for (const night of nights) {
+    const posted = params.postedByNight.get(night);
+    if (posted) {
+      total = total.plus(posted.amount);
+    } else {
+      const { rateDecimal } = await getNightlyRateForDate(
+        tx,
+        {
+          hotelId: params.hotelId,
+          roomTypeId: params.roomTypeId,
+          ratePlanId: params.ratePlanId,
+        },
+        night,
+        cachedRoomType
+      );
+      total = total.plus(rateDecimal);
+    }
+  }
+
+  return roundMoney(total);
+}
+
+const fullFrontDeskReservationInclude = {
+  room: {
+    include: { roomType: true },
+  },
+  roomType: true,
+  reservationGuests: { include: { guest: true } },
+  folios: true,
+} as const;
+
+export async function extendStay(
+  reservationId: string,
+  input: ExtendStayInput,
+  userId: string,
+  hotelId: string
+) {
+  const events = createPostCommitEventDispatcher();
+  try {
+    const updatedReservation = await prisma.$transaction(async (tx) => {
+      const reservation = await tx.reservation.findFirst({
+        where: { id: reservationId, hotelId },
+        include: { room: true },
+      });
+
+      if (!reservation) {
+        throw new AppError('Reservation not found', 404, ErrorCode.NOT_FOUND);
+      }
+      if (reservation.status !== 'CHECKED_IN' || !reservation.roomId || !reservation.room) {
+        throw new AppError(
+          `Only CHECKED_IN reservations with an assigned room can extend stay (current status: ${reservation.status})`,
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+
+      const currentCheckOutStr = formatDateOnly(reservation.checkOutDate);
+      const newCheckOutStr = formatDateOnly(input.newCheckOutDate);
+      const newCheckOutUtc = new Date(`${newCheckOutStr}T00:00:00.000Z`);
+
+      if (isNaN(newCheckOutUtc.getTime())) {
+        throw new AppError('Invalid new check-out date format', 400, ErrorCode.VALIDATION_ERROR);
+      }
+
+      if (newCheckOutStr <= currentCheckOutStr) {
+        throw new AppError(
+          `New check-out date (${newCheckOutStr}) must be later than the current check-out date (${currentCheckOutStr})`,
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+
+      const now = new Date();
+      await expireOverlappingHoldsForRoom(
+        tx,
+        hotelId,
+        reservation.roomId,
+        reservation.checkOutDate,
+        newCheckOutUtc,
+        userId,
+        now
+      );
+
+      const conflict = await tx.reservation.findFirst({
+        where: {
+          id: { not: reservation.id },
+          roomId: reservation.roomId,
+          ...activeReservationFilter(now),
+          checkInDate: { lt: newCheckOutUtc },
+          checkOutDate: { gt: reservation.checkOutDate },
+        },
+        orderBy: { checkInDate: 'asc' },
+        select: {
+          id: true,
+          confirmationNumber: true,
+          checkInDate: true,
+        },
+      });
+
+      if (conflict) {
+        const conflictingArrivalDate = formatDateOnly(conflict.checkInDate);
+        throw new AppError(
+          `Room ${reservation.room.roomNumber} is not available for the added nights; next arrival is ${conflictingArrivalDate}`,
+          409,
+          ErrorCode.ROOM_UNAVAILABLE,
+          {
+            conflictingArrivalDate,
+            conflictingReservationId: conflict.id,
+          }
+        );
+      }
+
+      const addedNights = eachNightDate(currentCheckOutStr, newCheckOutStr);
+      const cachedRoomType = await tx.roomType.findFirst({
+        where: { id: reservation.roomTypeId, hotelId },
+      });
+      let addedAmount = new Decimal(0);
+      for (const night of addedNights) {
+        const { rateDecimal } = await getNightlyRateForDate(
+          tx,
+          {
+            hotelId,
+            roomTypeId: reservation.roomTypeId,
+            ratePlanId: reservation.ratePlanId,
+          },
+          night,
+          cachedRoomType
+        );
+        addedAmount = addedAmount.plus(rateDecimal);
+      }
+
+      const previousTotalAmount = new Decimal(reservation.totalAmount.toString());
+      const newTotalAmount = roundMoney(previousTotalAmount.plus(addedAmount));
+
+      const updated = await tx.reservation.update({
+        where: { id: reservation.id },
+        data: {
+          checkOutDate: newCheckOutUtc,
+          totalAmount: newTotalAmount,
+        },
+        include: fullFrontDeskReservationInclude,
+      });
+
+      await recordAuditLog({
+        hotelId,
+        userId,
+        action: AUDIT_ACTIONS.STAY_EXTENDED,
+        entityType: 'Reservation',
+        entityId: reservation.id,
+        changes: {
+          before: {
+            checkOutDate: currentCheckOutStr,
+            totalAmount: roundMoney(previousTotalAmount),
+          },
+          after: {
+            checkOutDate: newCheckOutStr,
+            totalAmount: newTotalAmount,
+          },
+          addedNights: addedNights.length,
+        },
+        tx,
+      });
+
+      events.queueRoomStatusTransition({
+        hotelId,
+        roomId: reservation.room.id,
+        roomNumber: reservation.room.roomNumber,
+        previousStatus: reservation.room.status,
+        newStatus: reservation.room.status,
+        effectiveStatus: computeEffectiveStatus(reservation.room.status, 0),
+        updatedBy: userId,
+        reservationId: reservation.id,
+      });
+
+      return updated;
+    });
+
+    events.flush();
+    return updatedReservation;
+  } catch (err: any) {
+    handleDbError(err);
+  }
+}
+
+export async function shortenStay(
+  reservationId: string,
+  input: ShortenStayInput,
+  userId: string,
+  hotelId: string
+) {
+  const events = createPostCommitEventDispatcher();
+  try {
+    const updatedReservation = await prisma.$transaction(async (tx) => {
+      const reservation = await tx.reservation.findFirst({
+        where: { id: reservationId, hotelId },
+        include: {
+          room: true,
+          folios: {
+            include: {
+              charges: {
+                include: { reversedBy: { select: { id: true } } },
+              },
+            },
+          },
+        },
+      });
+
+      if (!reservation) {
+        throw new AppError('Reservation not found', 404, ErrorCode.NOT_FOUND);
+      }
+      if (reservation.status !== 'CHECKED_IN' || !reservation.roomId || !reservation.room) {
+        throw new AppError(
+          `Only CHECKED_IN reservations can shorten stay (current status: ${reservation.status})`,
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+
+      const { todayDateStr } = await getHotelToday(hotelId, tx);
+      const checkInStr = formatDateOnly(reservation.checkInDate);
+      const currentCheckOutStr = formatDateOnly(reservation.checkOutDate);
+      const newCheckOutStr = formatDateOnly(input.newCheckOutDate);
+      const newCheckOutUtc = new Date(`${newCheckOutStr}T00:00:00.000Z`);
+
+      if (isNaN(newCheckOutUtc.getTime())) {
+        throw new AppError('Invalid new check-out date format', 400, ErrorCode.VALIDATION_ERROR);
+      }
+
+      if (newCheckOutStr < todayDateStr) {
+        throw new AppError(
+          `New check-out date (${newCheckOutStr}) cannot be before today (${todayDateStr})`,
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+
+      if (newCheckOutStr <= checkInStr) {
+        throw new AppError(
+          'New check-out date must be after the check-in date',
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+
+      if (newCheckOutStr >= currentCheckOutStr) {
+        throw new AppError(
+          `New check-out date (${newCheckOutStr}) must be earlier than the current check-out date (${currentCheckOutStr})`,
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+
+      const postedByNight = mapPostedRoomNights(reservation.folios);
+      const postedBeyondNewDate = Array.from(postedByNight.keys())
+        .filter((nightStr) => nightStr >= newCheckOutStr)
+        .sort();
+
+      if (postedBeyondNewDate.length > 0) {
+        throw new AppError(
+          'Cannot shorten stay: room charges for nights on or after the new check-out date are already posted, and Phase 6.1 charge reversal rules are not yet implemented.',
+          409,
+          ErrorCode.CONFLICT,
+          { postedNights: postedBeyondNewDate }
+        );
+      }
+
+      const previousTotalAmount = roundMoney(new Decimal(reservation.totalAmount.toString()));
+      const newTotalAmount = await computeProjectedStayTotalDecimal(tx, {
+        hotelId,
+        roomTypeId: reservation.roomTypeId,
+        ratePlanId: reservation.ratePlanId,
+        checkInStr,
+        checkOutStr: newCheckOutStr,
+        postedByNight,
+      });
+
+      const updated = await tx.reservation.update({
+        where: { id: reservation.id },
+        data: {
+          checkOutDate: newCheckOutUtc,
+          totalAmount: newTotalAmount,
+        },
+        include: fullFrontDeskReservationInclude,
+      });
+
+      await recordAuditLog({
+        hotelId,
+        userId,
+        action: AUDIT_ACTIONS.STAY_SHORTENED,
+        entityType: 'Reservation',
+        entityId: reservation.id,
+        changes: {
+          before: {
+            checkOutDate: currentCheckOutStr,
+            totalAmount: previousTotalAmount,
+          },
+          after: {
+            checkOutDate: newCheckOutStr,
+            totalAmount: newTotalAmount,
+          },
+          reason: input.reason?.trim() || null,
+        },
+        tx,
+      });
+
+      events.queueRoomStatusTransition({
+        hotelId,
+        roomId: reservation.room.id,
+        roomNumber: reservation.room.roomNumber,
+        previousStatus: reservation.room.status,
+        newStatus: reservation.room.status,
+        effectiveStatus: computeEffectiveStatus(reservation.room.status, 0),
+        updatedBy: userId,
+        reservationId: reservation.id,
+      });
+
+      return updated;
+    });
+
+    events.flush();
+    return updatedReservation;
+  } catch (err: any) {
+    handleDbError(err);
+  }
+}
+
+export async function moveRoom(
+  reservationId: string,
+  input: MoveRoomInput,
+  userId: string,
+  hotelId: string,
+  userRole?: string
+) {
+  const events = createPostCommitEventDispatcher();
+  try {
+    const updatedReservation = await prisma.$transaction(async (tx) => {
+      const reservation = await tx.reservation.findFirst({
+        where: { id: reservationId, hotelId },
+        include: {
+          room: true,
+          roomType: true,
+          folios: {
+            include: {
+              charges: {
+                include: { reversedBy: { select: { id: true } } },
+              },
+            },
+          },
+        },
+      });
+
+      if (!reservation) {
+        throw new AppError('Reservation not found', 404, ErrorCode.NOT_FOUND);
+      }
+      if (reservation.status !== 'CHECKED_IN' || !reservation.roomId || !reservation.room) {
+        throw new AppError(
+          `Only CHECKED_IN reservations with an assigned room can move rooms (current status: ${reservation.status})`,
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+
+      const fromRoom = reservation.room;
+      const moveReason = input.reason?.trim();
+      if (!moveReason) {
+        throw new AppError('Reason for room move is required', 400, ErrorCode.VALIDATION_ERROR);
+      }
+
+      if (input.toRoomId === fromRoom.id) {
+        throw new AppError(
+          'Target room must be different from the current room',
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+
+      const keepOldRate = Boolean(input.keepOldRate);
+      const keepOldRateReason =
+        input.keepOldRateReason?.trim() || input.overrideReason?.trim() || '';
+
+      if (keepOldRate) {
+        const { allowed } = await isManagerOrAdminRole(tx, userId, userRole);
+        if (!allowed) {
+          throw new AppError(
+            'Only a Hotel Manager or Super Admin can keep the old rate during a room move',
+            403,
+            ErrorCode.FORBIDDEN
+          );
+        }
+        if (!keepOldRateReason) {
+          throw new AppError(
+            'A non-empty reason is required when keeping the old rate during a room move',
+            400,
+            ErrorCode.VALIDATION_ERROR
+          );
+        }
+      }
+
+      const toRoom = await tx.room.findFirst({
+        where: { id: input.toRoomId, hotelId },
+        include: { roomType: true },
+      });
+      if (!toRoom) {
+        throw new AppError('Target room not found', 404, ErrorCode.NOT_FOUND);
+      }
+
+      assertOccupancyWithinLimit(reservation.adults, reservation.children, toRoom.roomType);
+
+      if (toRoom.status !== 'AVAILABLE') {
+        throw new AppError(
+          `Target room ${toRoom.roomNumber} is currently in ${toRoom.status} status and is not AVAILABLE`,
+          409,
+          ErrorCode.ROOM_UNAVAILABLE,
+          { roomNumber: toRoom.roomNumber, status: toRoom.status }
+        );
+      }
+
+      if (await hasOpenMaintenanceReport(tx, toRoom.id)) {
+        throw new AppError(
+          `Target room ${toRoom.roomNumber} has an open maintenance report and is unavailable`,
+          409,
+          ErrorCode.ROOM_UNAVAILABLE,
+          { roomNumber: toRoom.roomNumber, status: toRoom.status }
+        );
+      }
+
+      const { todayDateStr, todayUtcDate } = await getHotelToday(hotelId, tx);
+      const checkInStr = formatDateOnly(reservation.checkInDate);
+      const checkOutStr = formatDateOnly(reservation.checkOutDate);
+      const remainingStartStr = todayDateStr > checkInStr ? todayDateStr : checkInStr;
+      const remainingStartUtc = new Date(`${remainingStartStr}T00:00:00.000Z`);
+      const now = new Date();
+
+      await expireOverlappingHoldsForRoom(
+        tx,
+        hotelId,
+        toRoom.id,
+        reservation.checkInDate,
+        reservation.checkOutDate,
+        userId,
+        now
+      );
+
+      const conflict = await tx.reservation.findFirst({
+        where: {
+          id: { not: reservation.id },
+          roomId: toRoom.id,
+          ...activeReservationFilter(now),
+          checkInDate: { lt: reservation.checkOutDate },
+          checkOutDate: { gt: remainingStartUtc },
+        },
+        orderBy: { checkInDate: 'asc' },
+        select: { id: true, checkInDate: true },
+      });
+
+      if (conflict) {
+        const conflictingArrivalDate = formatDateOnly(conflict.checkInDate);
+        throw new AppError(
+          `Target room ${toRoom.roomNumber} is not free for the remaining nights (conflict arriving ${conflictingArrivalDate})`,
+          409,
+          ErrorCode.ROOM_UNAVAILABLE,
+          {
+            conflictingArrivalDate,
+            conflictingReservationId: conflict.id,
+          }
+        );
+      }
+
+      // 1. Mark old room DIRTY and create CHECKOUT_CLEAN task
+      const previousFromStatus = fromRoom.status;
+      await tx.room.update({
+        where: { id: fromRoom.id },
+        data: { status: 'DIRTY' },
+      });
+
+      const housekeeper = await tx.user.findFirst({
+        where: {
+          hotelId,
+          role: { name: ROLES.HOUSEKEEPER },
+          isActive: true,
+        },
+        select: { id: true },
+      });
+
+      const housekeepingTask = await tx.housekeepingTask.create({
+        data: {
+          roomId: fromRoom.id,
+          assignedTo: housekeeper?.id ?? null,
+          taskType: 'CHECKOUT_CLEAN',
+          status: 'PENDING',
+          priority: 'HIGH',
+          scheduledDate: todayUtcDate,
+          notes: `Room move clean (${fromRoom.roomNumber} -> ${toRoom.roomNumber}): ${moveReason}`,
+        },
+      });
+
+      // 2. Mark new room OCCUPIED
+      const previousToStatus = toRoom.status;
+      await tx.room.update({
+        where: { id: toRoom.id },
+        data: { status: 'OCCUPIED' },
+      });
+
+      // 3. Recompute reservation rate & update reservation room assignment
+      const effectiveRoomTypeId = keepOldRate ? reservation.roomTypeId : toRoom.roomTypeId;
+      const effectiveRatePlanId =
+        !keepOldRate && toRoom.roomTypeId !== reservation.roomTypeId
+          ? null
+          : reservation.ratePlanId;
+
+      const postedByNight = mapPostedRoomNights(reservation.folios);
+      const previousTotalAmount = roundMoney(new Decimal(reservation.totalAmount.toString()));
+      const newTotalAmount = await computeProjectedStayTotalDecimal(tx, {
+        hotelId,
+        roomTypeId: effectiveRoomTypeId,
+        ratePlanId: effectiveRatePlanId,
+        checkInStr,
+        checkOutStr,
+        postedByNight,
+      });
+
+      const updated = await tx.reservation.update({
+        where: { id: reservation.id },
+        data: {
+          roomId: toRoom.id,
+          roomTypeId: effectiveRoomTypeId,
+          ratePlanId: effectiveRatePlanId,
+          totalAmount: newTotalAmount,
+        },
+        include: fullFrontDeskReservationInclude,
+      });
+
+      // 4. Audit logs
+      await recordAuditLog({
+        hotelId,
+        userId,
+        action: AUDIT_ACTIONS.HOUSEKEEPING_TASK_CREATED,
+        entityType: 'HousekeepingTask',
+        entityId: housekeepingTask.id,
+        changes: {
+          roomId: fromRoom.id,
+          taskType: 'CHECKOUT_CLEAN',
+          priority: 'HIGH',
+          scheduledDate: todayDateStr,
+          reason: `Room move from ${fromRoom.roomNumber} to ${toRoom.roomNumber}`,
+        },
+        tx,
+      });
+
+      await recordAuditLog({
+        hotelId,
+        userId,
+        action: AUDIT_ACTIONS.ROOM_STATUS_UPDATED,
+        entityType: 'Room',
+        entityId: fromRoom.id,
+        changes: {
+          before: { status: previousFromStatus },
+          after: { status: 'DIRTY' },
+          reason: `Room move: ${moveReason}`,
+        },
+        tx,
+      });
+
+      await recordAuditLog({
+        hotelId,
+        userId,
+        action: AUDIT_ACTIONS.ROOM_STATUS_UPDATED,
+        entityType: 'Room',
+        entityId: toRoom.id,
+        changes: {
+          before: { status: previousToStatus },
+          after: { status: 'OCCUPIED' },
+          reason: `Room move: ${moveReason}`,
+        },
+        tx,
+      });
+
+      await recordAuditLog({
+        hotelId,
+        userId,
+        action: AUDIT_ACTIONS.ROOM_MOVED,
+        entityType: 'Reservation',
+        entityId: reservation.id,
+        changes: {
+          before: {
+            roomId: fromRoom.id,
+            roomNumber: fromRoom.roomNumber,
+            roomTypeId: reservation.roomTypeId,
+            totalAmount: previousTotalAmount,
+          },
+          after: {
+            roomId: toRoom.id,
+            roomNumber: toRoom.roomNumber,
+            roomTypeId: effectiveRoomTypeId,
+            totalAmount: newTotalAmount,
+          },
+          reason: moveReason,
+          keepOldRate,
+          ...(keepOldRate ? { keepOldRateReason } : {}),
+        },
+        tx,
+      });
+
+      if (keepOldRate) {
+        await recordAuditLog({
+          hotelId,
+          userId,
+          action: AUDIT_ACTIONS.ROOM_MOVE_RATE_OVERRIDE,
+          entityType: 'Reservation',
+          entityId: reservation.id,
+          changes: {
+            keptRoomTypeId: reservation.roomTypeId,
+            targetRoomTypeId: toRoom.roomTypeId,
+            overrideReason: keepOldRateReason,
+          },
+          tx,
+        });
+      }
+
+      // 5. Queue room events after commit
+      events.queueRoomStatusTransition({
+        hotelId,
+        roomId: fromRoom.id,
+        roomNumber: fromRoom.roomNumber,
+        previousStatus: previousFromStatus,
+        newStatus: 'DIRTY',
+        effectiveStatus: computeEffectiveStatus('DIRTY', 0),
+        updatedBy: userId,
+        reservationId: null,
+      });
+
+      events.queueRoomStatusTransition({
+        hotelId,
+        roomId: toRoom.id,
+        roomNumber: toRoom.roomNumber,
+        previousStatus: previousToStatus,
+        newStatus: 'OCCUPIED',
+        effectiveStatus: computeEffectiveStatus('OCCUPIED', 0),
+        updatedBy: userId,
+        reservationId: reservation.id,
+      });
+
+      return updated;
+    });
+
+    events.flush();
+    return updatedReservation;
+  } catch (err: any) {
+    handleDbError(err);
+  }
+}
+
+export async function undoCheckIn(
+  reservationId: string,
+  input: UndoCheckInInput,
+  userId: string,
+  hotelId: string,
+  userRole?: string
+) {
+  const events = createPostCommitEventDispatcher();
+  try {
+    const updatedReservation = await prisma.$transaction(async (tx) => {
+      const { allowed } = await isManagerOrAdminRole(tx, userId, userRole);
+      if (!allowed) {
+        throw new AppError(
+          'Only a Hotel Manager can undo a check-in',
+          403,
+          ErrorCode.FORBIDDEN
+        );
+      }
+
+      const reservation = await tx.reservation.findFirst({
+        where: { id: reservationId, hotelId },
+        include: {
+          room: true,
+          folios: {
+            include: {
+              charges: {
+                include: { reversedBy: { select: { id: true } } },
+              },
+              payments: true,
+              refunds: true,
+              serviceOrders: true,
+            },
+          },
+        },
+      });
+
+      if (!reservation) {
+        throw new AppError('Reservation not found', 404, ErrorCode.NOT_FOUND);
+      }
+
+      if (reservation.status !== 'CHECKED_IN' || !reservation.roomId || !reservation.room) {
+        throw new AppError(
+          `Only CHECKED_IN reservations can undo check-in (current status: ${reservation.status})`,
+          400,
+          ErrorCode.VALIDATION_ERROR
+        );
+      }
+
+      const hasPaymentsOrOrders = reservation.folios.some(
+        (f) => f.payments.length > 0 || f.refunds.length > 0 || f.serviceOrders.length > 0
+      );
+      if (hasPaymentsOrOrders) {
+        throw new AppError(
+          'Cannot undo check-in: payments or service orders already exist on the reservation folio',
+          409,
+          ErrorCode.CONFLICT
+        );
+      }
+
+      const checkInStr = formatDateOnly(reservation.checkInDate);
+      const activeCharges = reservation.folios.flatMap((f) =>
+        f.charges.filter((c) => !c.reversesChargeId && !c.reversedBy)
+      );
+
+      let firstNightCharge: (typeof activeCharges)[number] | null = null;
+      for (const charge of activeCharges) {
+        const chargeNight = resolveChargeNightDateStr(charge);
+        if (charge.chargeType !== 'ROOM_RATE' || chargeNight !== checkInStr) {
+          throw new AppError(
+            'Cannot undo check-in: charges other than the first room night already exist on the folio',
+            409,
+            ErrorCode.CONFLICT
+          );
+        }
+        if (firstNightCharge) {
+          throw new AppError(
+            'Cannot undo check-in: multiple charges exist on the folio',
+            409,
+            ErrorCode.CONFLICT
+          );
+        }
+        firstNightCharge = charge;
+      }
+
+      let reversalChargeId: string | null = null;
+      if (firstNightCharge) {
+        const reversalAmount = roundMoney(
+          new Decimal(firstNightCharge.amount.toString()).negated()
+        );
+        const reversal = await tx.folioCharge.create({
+          data: {
+            folioId: firstNightCharge.folioId,
+            chargeType: 'ROOM_RATE',
+            description: `Reversal: Undo check-in - ${firstNightCharge.description}`,
+            quantity: -Math.abs(firstNightCharge.quantity),
+            unitPrice: firstNightCharge.unitPrice,
+            amount: reversalAmount,
+            businessDate: firstNightCharge.businessDate,
+            reversesChargeId: firstNightCharge.id,
+            postingKey: null,
+            postedBy: userId,
+          },
+        });
+        reversalChargeId = reversal.id;
+
+        await recordAuditLog({
+          hotelId,
+          userId,
+          action: AUDIT_ACTIONS.FOLIO_CHARGE_REVERSED,
+          entityType: 'FolioCharge',
+          entityId: reversal.id,
+          changes: {
+            reversesChargeId: firstNightCharge.id,
+            folioId: firstNightCharge.folioId,
+            reservationId: reservation.id,
+            amount: reversalAmount.toString(),
+            reason: 'Undo check-in',
+          },
+          tx,
+        });
+      }
+
+      // Restore previous room status from audit history (defaulting to AVAILABLE)
+      const roomLogs = await tx.auditLog.findMany({
+        where: {
+          entityType: 'Room',
+          entityId: reservation.roomId,
+          action: AUDIT_ACTIONS.ROOM_STATUS_UPDATED,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+      });
+
+      let previousRoomStatus: RoomStatus = 'AVAILABLE';
+      for (const log of roomLogs) {
+        const changes = log.changes as Record<string, any> | null;
+        if (changes?.after?.status === 'OCCUPIED' && changes?.before?.status) {
+          const candidate = changes.before.status as RoomStatus;
+          if (VALID_STORED_ROOM_STATUSES.has(candidate)) {
+            previousRoomStatus = candidate;
+            break;
+          }
+        }
+      }
+
+      const currentRoomStatus = reservation.room.status;
+
+      await tx.room.update({
+        where: { id: reservation.roomId },
+        data: { status: previousRoomStatus },
+      });
+
+      const updated = await tx.reservation.update({
+        where: { id: reservation.id },
+        data: {
+          status: 'CONFIRMED',
+          actualCheckIn: null,
+        },
+        include: fullFrontDeskReservationInclude,
+      });
+
+      const effectiveStatus = await computeRoomEffectiveStatus(
+        reservation.room.id,
+        hotelId,
+        previousRoomStatus,
+        tx
+      );
+
+      await recordAuditLog({
+        hotelId,
+        userId,
+        action: AUDIT_ACTIONS.CHECK_IN_UNDONE,
+        entityType: 'Reservation',
+        entityId: reservation.id,
+        changes: {
+          before: {
+            status: reservation.status,
+            actualCheckIn: reservation.actualCheckIn,
+            roomId: reservation.roomId,
+          },
+          after: {
+            status: 'CONFIRMED',
+            actualCheckIn: null,
+            roomId: reservation.roomId,
+          },
+          restoredRoomStatus: previousRoomStatus,
+          reversedChargeId: reversalChargeId,
+          reason: input?.reason?.trim() || 'Wrong guest check-in undone',
+        },
+        tx,
+      });
+
+      await recordAuditLog({
+        hotelId,
+        userId,
+        action: AUDIT_ACTIONS.ROOM_STATUS_UPDATED,
+        entityType: 'Room',
+        entityId: reservation.roomId,
+        changes: {
+          before: { status: currentRoomStatus },
+          after: { status: previousRoomStatus },
+          reason: 'Undo check-in',
+        },
+        tx,
+      });
+
+      events.queueRoomStatusTransition({
+        hotelId,
+        roomId: reservation.room.id,
+        roomNumber: reservation.room.roomNumber,
+        previousStatus: currentRoomStatus,
+        newStatus: previousRoomStatus,
+        effectiveStatus,
+        updatedBy: userId,
+        reservationId: reservation.id,
+      });
+
+      return updated;
+    });
+
+    events.flush();
+    return updatedReservation;
+  } catch (err: any) {
+    handleDbError(err);
+  }
 }

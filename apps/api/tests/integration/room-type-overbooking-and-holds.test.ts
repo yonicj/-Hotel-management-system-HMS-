@@ -4,7 +4,6 @@ import { ROLES } from '@ehms/config';
 import { ErrorCode } from '@ehms/types';
 import { createApp } from '../../src/app';
 import { prisma } from '../../src/config/database';
-import { expirePendingHolds } from '../../src/jobs/hold-expiry.job';
 import { AUDIT_ACTIONS } from '../../src/shared/utils/audit';
 import {
   resetTestData,
@@ -314,7 +313,7 @@ describe('Room-Type Overbooking Prevention, Pending Holds & Cancellation Reason'
     expect(failedAssign[0].body.error.code).toBe(ErrorCode.ROOM_UNAVAILABLE);
   });
 
-  it('sets holdExpiresAt on new PENDING bookings, ignores expired holds in availability before cron runs, and expires holds with HOLD_EXPIRED + AuditLog', async () => {
+  it('sets holdExpiresAt on new PENDING bookings, ignores expired holds in availability, lists expired holds via GET /api/reservations/expired-holds, and lets staff cancel them', async () => {
     const rt = await prisma.roomType.create({
       data: {
         hotelId,
@@ -344,21 +343,21 @@ describe('Room-Type Overbooking Prevention, Pending Holds & Cancellation Reason'
     const holdExp = new Date(res1.body.data.holdExpiresAt).getTime();
     expect(holdExp).toBeGreaterThanOrEqual(beforeCreate + 23 * 60 * 60 * 1000);
 
-    // Simulate hold expiration in DB BEFORE scheduled job runs
+    // Simulate hold expiration in DB
     await prisma.reservation.update({
       where: { id: res1.body.data.id },
       data: { holdExpiresAt: new Date(Date.now() - 60_000) },
     });
 
     // 1. Availability search ignores expired hold immediately
-    const availBeforeCron = await request(app)
+    const availBeforeCancel = await request(app)
       .get('/api/rooms/availability')
       .query({ checkInDate: '2027-07-01', checkOutDate: '2027-07-04', roomTypeId: rt.id })
       .set('Authorization', `Bearer ${receptionistToken}`);
-    expect(availBeforeCron.status).toBe(200);
-    expect(availBeforeCron.body.data.map((r: any) => r.id)).toContain(room.id);
+    expect(availBeforeCancel.status).toBe(200);
+    expect(availBeforeCancel.body.data.map((r: any) => r.id)).toContain(room.id);
 
-    // 2. Booking that same room before cron runs also succeeds cleanly
+    // 2. Booking that same room succeeds cleanly
     const res2 = await request(app)
       .post('/api/reservations')
       .set('Authorization', `Bearer ${receptionistToken}`)
@@ -372,7 +371,7 @@ describe('Room-Type Overbooking Prevention, Pending Holds & Cancellation Reason'
       });
     expect(res2.status).toBe(201);
 
-    // 3. Create an expired hold on another date and run scheduled expirePendingHolds() job
+    // 3. Create an expired hold on another room, list via GET /api/reservations/expired-holds, and let staff cancel it
     const room2 = await createRoom({ hotelId, roomTypeId: rt.id, floorId, roomNumber: 'HE-402', status: 'AVAILABLE' });
     const expiredBooking = await request(app)
       .post('/api/reservations')
@@ -392,10 +391,27 @@ describe('Room-Type Overbooking Prevention, Pending Holds & Cancellation Reason'
       data: { holdExpiresAt: new Date(Date.now() - 10_000) },
     });
 
-    const jobResult = await expirePendingHolds();
-    expect(jobResult.cancelledIds).toContain(expiredBooking.body.data.id);
-    // Unexpired res2 stays PENDING
-    expect(jobResult.cancelledIds).not.toContain(res2.body.data.id);
+    const availRoom2 = await request(app)
+      .get('/api/rooms/availability')
+      .query({ checkInDate: '2027-08-01', checkOutDate: '2027-08-03', roomTypeId: rt.id })
+      .set('Authorization', `Bearer ${receptionistToken}`);
+    expect(availRoom2.status).toBe(200);
+    expect(availRoom2.body.data.map((r: any) => r.id)).toContain(room2.id);
+
+    const listRes = await request(app)
+      .get('/api/reservations/expired-holds')
+      .set('Authorization', `Bearer ${receptionistToken}`);
+    expect(listRes.status).toBe(200);
+    const listedIds = listRes.body.data.map((r: any) => r.id);
+    expect(listedIds).toContain(expiredBooking.body.data.id);
+    // Unexpired res2 must NOT appear in expired-holds
+    expect(listedIds).not.toContain(res2.body.data.id);
+
+    const staffCancel = await request(app)
+      .post(`/api/reservations/${expiredBooking.body.data.id}/cancel`)
+      .set('Authorization', `Bearer ${receptionistToken}`)
+      .send({ cancelReason: 'HOLD_EXPIRED' });
+    expect(staffCancel.status).toBe(200);
 
     const updatedExpired = await prisma.reservation.findUniqueOrThrow({
       where: { id: expiredBooking.body.data.id },
@@ -403,6 +419,14 @@ describe('Room-Type Overbooking Prevention, Pending Holds & Cancellation Reason'
     expect(updatedExpired.status).toBe('CANCELLED');
     expect(updatedExpired.cancelReason).toBe('HOLD_EXPIRED');
     expect(updatedExpired.cancelledAt).not.toBeNull();
+
+    const listAfterCancel = await request(app)
+      .get('/api/reservations/expired-holds')
+      .set('Authorization', `Bearer ${receptionistToken}`);
+    expect(listAfterCancel.status).toBe(200);
+    expect(listAfterCancel.body.data.map((r: any) => r.id)).not.toContain(
+      expiredBooking.body.data.id
+    );
 
     const holdAudit = await prisma.auditLog.findFirst({
       where: {

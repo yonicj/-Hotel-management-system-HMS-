@@ -27,6 +27,26 @@ export interface CheckOutPayload {
   overrideReason?: string;
 }
 
+export interface ExtendStayPayload {
+  newCheckOutDate: string;
+}
+
+export interface ShortenStayPayload {
+  newCheckOutDate: string;
+  reason?: string;
+}
+
+export interface MoveRoomPayload {
+  toRoomId: string;
+  reason: string;
+  keepOldRate?: boolean;
+  keepOldRateReason?: string;
+}
+
+export interface UndoCheckInPayload {
+  reason?: string;
+}
+
 export const createFrontDeskApi = (client: AxiosInstance) => ({
   checkIn: async (reservationId: string, roomId?: string) => {
     const res = await client.post(`/front-desk/check-in/${reservationId}`, roomId ? { roomId } : {});
@@ -40,20 +60,40 @@ export const createFrontDeskApi = (client: AxiosInstance) => ({
     const res = await client.post(`/front-desk/check-out/${reservationId}`, data ?? {});
     return res.data?.data ?? res.data;
   },
-  getArrivals: async (date?: string) => {
-    const res = await client.get('/front-desk/arrivals', { params: date ? { date } : {} });
+  extendStay: async (reservationId: string, data: ExtendStayPayload) => {
+    const res = await client.post(`/front-desk/${reservationId}/extend`, data);
     return res.data?.data ?? res.data;
   },
-  getDepartures: async (date?: string) => {
-    const res = await client.get('/front-desk/departures', { params: date ? { date } : {} });
+  shortenStay: async (reservationId: string, data: ShortenStayPayload) => {
+    const res = await client.post(`/front-desk/${reservationId}/shorten`, data);
     return res.data?.data ?? res.data;
   },
-  getInHouse: async () => {
-    const res = await client.get('/front-desk/in-house');
+  moveRoom: async (reservationId: string, data: MoveRoomPayload) => {
+    const res = await client.post(`/front-desk/${reservationId}/move`, data);
     return res.data?.data ?? res.data;
+  },
+  undoCheckIn: async (reservationId: string, data?: UndoCheckInPayload) => {
+    const res = await client.post(`/front-desk/${reservationId}/undo-check-in`, data ?? {});
+    return res.data?.data ?? res.data;
+  },
+  getArrivals: async (params?: { date?: string; page?: number; limit?: number }) => {
+    const res = await client.get('/front-desk/arrivals', { params: params ?? {} });
+    return res.data;
+  },
+  getDepartures: async (params?: { date?: string; page?: number; limit?: number }) => {
+    const res = await client.get('/front-desk/departures', { params: params ?? {} });
+    return res.data;
+  },
+  getInHouse: async (params?: { page?: number; limit?: number }) => {
+    const res = await client.get('/front-desk/in-house', { params: params ?? {} });
+    return res.data;
   },
   getRoomRack: async () => {
     const res = await client.get('/front-desk/room-rack');
+    return res.data?.data ?? res.data;
+  },
+  getSummary: async () => {
+    const res = await client.get('/front-desk/summary');
     return res.data?.data ?? res.data;
   },
 });
