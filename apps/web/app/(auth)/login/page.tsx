@@ -49,9 +49,17 @@ export default function LoginPage() {
 
       // 3. Store access token strictly in memory
       setAuth(confirmedUser, accessToken);
+
+      // 4. Enforce forced password change before entering dashboard
+      if (confirmedUser?.mustChangePassword) {
+        toast.warning('Please update your temporary password before continuing.', 'Password Change Required');
+        router.replace('/change-password');
+        return;
+      }
+
       toast.success(`Welcome back, ${confirmedUser?.firstName || 'Staff'}!`, 'Signed In');
 
-      // 4. Redirect to authenticated dashboard
+      // 5. Redirect to authenticated dashboard
       router.push('/dashboard');
     } catch (err: any) {
       const msg =

@@ -19,6 +19,21 @@ export const apiClient = createApiClient({
       }
     }
   },
+  onPasswordChangeRequired: () => {
+    const currentUser = useAuthStore.getState().user;
+    if (currentUser && !currentUser.mustChangePassword) {
+      const token = useAuthStore.getState().token;
+      if (token) {
+        useAuthStore.getState().setAuth(
+          { ...currentUser, mustChangePassword: true },
+          token
+        );
+      }
+    }
+    if (typeof window !== 'undefined' && window.location.pathname !== '/change-password') {
+      window.location.href = '/change-password';
+    }
+  },
 });
 
 export const api = createEhmsApi(apiClient);

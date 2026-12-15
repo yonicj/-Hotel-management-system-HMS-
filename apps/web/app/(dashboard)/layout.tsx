@@ -25,6 +25,8 @@ import {
   Menu,
   X,
   Bell,
+  KeyRound,
+  ShoppingBag,
 } from 'lucide-react';
 
 interface NavItem {
@@ -75,6 +77,12 @@ const NAV_GROUPS: { groupName?: string; items: NavItem[] }[] = [
         href: '/rooms',
         icon: BedDouble,
         perms: 'rooms:read',
+      },
+      {
+        label: 'Services',
+        href: '/services',
+        icon: ShoppingBag,
+        perms: 'services:read',
       },
       {
         label: 'Housekeeping',
@@ -138,7 +146,7 @@ const NAV_GROUPS: { groupName?: string; items: NavItem[] }[] = [
         label: 'Settings',
         href: '/settings',
         icon: Settings,
-        perms: ['users:read', 'roles:read'],
+        perms: ['hotels:read', 'users:read', 'roles:read'],
       },
     ],
   },
@@ -192,6 +200,10 @@ export default function DashboardLayout({
 
         if (isMounted && freshUser) {
           setAuth(freshUser, activeToken);
+          if (freshUser.mustChangePassword) {
+            router.replace('/change-password');
+            return;
+          }
           setIsChecked(true);
         }
       } catch (err: any) {
@@ -346,14 +358,25 @@ export default function DashboardLayout({
               <div className="text-[10px] text-emerald-400 font-medium truncate">{roleName}</div>
             </div>
           </div>
-          <button
-            onClick={handleLogout}
-            disabled={isLoggingOut}
-            className="w-full py-2 px-3 rounded-lg border border-slate-700 hover:border-rose-500/50 hover:bg-rose-500/10 text-slate-300 hover:text-rose-400 text-xs font-medium transition flex items-center justify-center gap-2"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>{isLoggingOut ? 'Signing out...' : 'Sign Out'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => router.push('/change-password')}
+              className="flex-1 py-2 px-3 rounded-lg border border-slate-700 hover:border-slate-500 hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-medium transition flex items-center justify-center gap-1.5"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Password</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={isLoggingOut}
+              className="flex-1 py-2 px-3 rounded-lg border border-slate-700 hover:border-rose-500/50 hover:bg-rose-500/10 text-slate-300 hover:text-rose-400 text-xs font-medium transition flex items-center justify-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{isLoggingOut ? 'Signing out...' : 'Sign Out'}</span>
+            </button>
+          </div>
         </div>
       </aside>
 
