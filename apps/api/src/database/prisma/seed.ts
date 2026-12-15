@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { PERMISSIONS, ROLES, splitPermission } from '@ehms/config';
+import { seedDefaultTaxRules } from '../../modules/billing/tax-engine';
 
 const prisma = new PrismaClient();
 
@@ -400,6 +401,12 @@ async function main() {
     }
   }
   console.log('✅ Sample service catalogue seeded (Laundry, Minibar, Room service, Airport pickup)');
+
+  // ─── Tax Rules (Provisional Defaults — Pending Accountant Confirmation) ────
+  await seedDefaultTaxRules(prisma, hotel);
+  console.log(
+    `✅ Default TaxRules seeded for ${hotel.city} (LODGING_TAX active only in Addis Ababa, VAT 15% active)`
+  );
 
   console.log('\n🎉 Seeding complete!');
   console.log('   Login: admin@grandhotel.com / Admin@1234');

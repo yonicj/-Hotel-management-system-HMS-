@@ -20,6 +20,7 @@ import {
   assertAndLogBalanceOverride,
   calculateFolioBalance,
   postRoomNight,
+  reverseChargeInTx,
 } from '../billing/billing.service';
 import { emitReservationCheckedIn, emitReservationCheckedOut } from '../../shared/events/reservation.events';
 import { createPostCommitEventDispatcher } from '../../shared/events/room-status.events';
@@ -2517,60 +2518,52 @@ export async function undoCheckIn(
 
       let firstNightCharge: (typeof activeCharges)[number] | null = null;
       for (const charge of activeCharges) {
-        const chargeNight = resolveChargeNightDateStr(charge);
-        if (charge.chargeType !== 'ROOM_RATE' || chargeNight !== checkInStr) {
+        if (charge.chargeType === 'ROOM_RATE') {
+          const chargeNight = resolveChargeNightDateStr(charge);
+          if (chargeNight !== checkInStr) {
+            throw new AppError(
+              'Cannot undo check-in: charges other than the first room night already exist on the folio',
+              409,
+              ErrorCode.CONFLICT
+            );
+          }
+          if (firstNightCharge) {
+            throw new AppError(
+              'Cannot undo check-in: multiple charges exist on the folio',
+              409,
+              ErrorCode.CONFLICT
+            );
+          }
+          firstNightCharge = charge;
+        }
+      }
+
+      for (const charge of activeCharges) {
+        if (charge === firstNightCharge) continue;
+        const isFirstNightTax =
+          firstNightCharge !== null &&
+          charge.chargeType === 'TAX' &&
+          charge.parentChargeId === firstNightCharge.id;
+        if (!isFirstNightTax) {
           throw new AppError(
             'Cannot undo check-in: charges other than the first room night already exist on the folio',
             409,
             ErrorCode.CONFLICT
           );
         }
-        if (firstNightCharge) {
-          throw new AppError(
-            'Cannot undo check-in: multiple charges exist on the folio',
-            409,
-            ErrorCode.CONFLICT
-          );
-        }
-        firstNightCharge = charge;
       }
 
       let reversalChargeId: string | null = null;
       if (firstNightCharge) {
-        const reversalAmount = roundMoney(
-          new Decimal(firstNightCharge.amount.toString()).negated()
-        );
-        const reversal = await tx.folioCharge.create({
-          data: {
-            folioId: firstNightCharge.folioId,
-            chargeType: 'ROOM_RATE',
-            description: `Reversal: Undo check-in - ${firstNightCharge.description}`,
-            quantity: -Math.abs(firstNightCharge.quantity),
-            unitPrice: firstNightCharge.unitPrice,
-            amount: reversalAmount,
-            businessDate: firstNightCharge.businessDate,
-            reversesChargeId: firstNightCharge.id,
-            postingKey: null,
-            postedBy: userId,
-          },
-        });
-        reversalChargeId = reversal.id;
-
-        await recordAuditLog({
-          hotelId,
-          userId,
-          action: AUDIT_ACTIONS.FOLIO_CHARGE_REVERSED,
-          entityType: 'FolioCharge',
-          entityId: reversal.id,
-          changes: {
-            reversesChargeId: firstNightCharge.id,
-            folioId: firstNightCharge.folioId,
-            reservationId: reservation.id,
-            amount: reversalAmount.toString(),
-            reason: 'Undo check-in',
-          },
+        const reversal = await reverseChargeInTx(
           tx,
-        });
+          firstNightCharge.folioId,
+          firstNightCharge.id,
+          'Undo check-in',
+          userId,
+          hotelId
+        );
+        reversalChargeId = reversal.id;
       }
 
       // Restore previous room status from audit history (defaulting to AVAILABLE)

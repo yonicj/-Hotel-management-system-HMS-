@@ -31,6 +31,7 @@ model Hotel {
   ratePlans    RatePlan[]
   reservations Reservation[]
   services     Service[]
+  taxRules     TaxRule[]
   users        User[]
   nightAudits  NightAuditLog[]
 
@@ -281,6 +282,7 @@ model FolioCharge {
   quantity         Int        @default(1)
   unitPrice        Decimal    @map("unit_price") @db.Decimal(10, 2)
   businessDate     DateTime?  @map("business_date") @db.Date
+  taxable          Boolean    @default(true)
   reversesChargeId String?    @unique @map("reverses_charge_id")
   parentChargeId   String?    @map("parent_charge_id")
   postingKey       String?    @unique @map("posting_key")
@@ -639,4 +641,40 @@ enum NightAuditStatus {
   COMPLETED
   FAILED
   COMPLETED_WITH_ERRORS
+}
+
+// ─── Tax Rules ───────────────────────────────────────────────────────────────
+
+enum TaxCode {
+  LODGING_TAX
+  VAT
+  SERVICE_CHARGE
+  TOURISM_LEVY
+}
+
+enum TaxAppliesTo {
+  ROOM_ONLY
+  ALL_CHARGES
+}
+
+model TaxRule {
+  id                     String       @id @default(uuid())
+  hotelId                String       @map("hotel_id")
+  code                   TaxCode
+  name                   String
+  rate                   Decimal      @db.Decimal(6, 4)
+  appliesTo              TaxAppliesTo @map("applies_to")
+  baseIncludesPriorTaxes Boolean      @default(false) @map("base_includes_prior_taxes")
+  sortOrder              Int          @default(0) @map("sort_order")
+  isActive               Boolean      @default(true) @map("is_active")
+  effectiveFrom          DateTime?    @map("effective_from") @db.Date
+  effectiveTo            DateTime?    @map("effective_to") @db.Date
+  createdAt              DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt              DateTime     @updatedAt @map("updated_at") @db.Timestamptz
+
+  hotel Hotel @relation(fields: [hotelId], references: [id])
+
+  @@index([hotelId, isActive, sortOrder])
+  @@index([hotelId, code])
+  @@map("tax_rules")
 }

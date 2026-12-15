@@ -4,6 +4,7 @@ import { prisma } from '../../config/database';
 import { AppError } from '../../shared/utils/app-error';
 import { AUDIT_ACTIONS, recordAuditLog } from '../../shared/utils/audit';
 import { reverseChargeInTx } from '../billing/billing.service';
+import { postChargeWithTaxesInTx } from '../billing/tax-engine';
 import {
   CancelServiceOrderInput,
   CreateServiceOrderInput,
@@ -177,16 +178,19 @@ export async function createServiceOrder(
 
     const description = notes ? `${service.name} (${notes})` : service.name;
 
-    const folioCharge = await tx.folioCharge.create({
-      data: {
-        folioId: openFolio.id,
-        chargeType,
-        description,
-        quantity: input.quantity,
-        unitPrice,
-        amount: totalAmount,
-        businessDate,
-        postedBy: userId,
+    const { charge: folioCharge, taxCharges } = await postChargeWithTaxesInTx(tx, {
+      folioId: openFolio.id,
+      hotelId,
+      chargeType,
+      description,
+      quantity: input.quantity,
+      unitPrice,
+      businessDate,
+      postedBy: userId,
+      taxable: service.isTaxable,
+      auditChangesExtra: {
+        reservationId: reservation.id,
+        serviceId: service.id,
       },
     });
 
@@ -212,26 +216,6 @@ export async function createServiceOrder(
     await recordAuditLog({
       hotelId,
       userId,
-      action: AUDIT_ACTIONS.FOLIO_CHARGE_POSTED,
-      entityType: 'FolioCharge',
-      entityId: folioCharge.id,
-      changes: {
-        folioId: openFolio.id,
-        reservationId: reservation.id,
-        serviceOrderId: serviceOrder.id,
-        serviceId: service.id,
-        chargeType,
-        quantity: input.quantity,
-        unitPrice: unitPrice.toString(),
-        amount: totalAmount.toString(),
-        businessDate: hotelTodayStr,
-      },
-      tx,
-    });
-
-    await recordAuditLog({
-      hotelId,
-      userId,
       action: AUDIT_ACTIONS.SERVICE_ORDER_CREATED,
       entityType: 'ServiceOrder',
       entityId: serviceOrder.id,
@@ -246,13 +230,18 @@ export async function createServiceOrder(
         quantity: input.quantity,
         unitPrice: unitPrice.toString(),
         totalAmount: totalAmount.toString(),
+        isTaxable: service.isTaxable,
+        taxChargeCount: taxCharges.length,
         status: 'POSTED',
         notes,
       },
       tx,
     });
 
-    return serviceOrder;
+    return {
+      ...serviceOrder,
+      taxCharges,
+    };
   });
 }
 

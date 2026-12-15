@@ -6,6 +6,7 @@ import { prisma } from '../../config/database';
 import { AppError } from '../../shared/utils/app-error';
 import { AUDIT_ACTIONS, recordAuditLog } from '../../shared/utils/audit';
 import { getNightlyRateForDate } from '../rate-plans/rate-plans.service';
+import { postChargeWithTaxesInTx } from './tax-engine';
 import {
   AddChargeInput,
   AddPaymentInput,
@@ -152,37 +153,20 @@ export async function postRoomNight(
     businessDateStr
   );
 
-  const nightlyRate = roundMoney(rateDecimal);
-
-  const charge = await tx.folioCharge.create({
-    data: {
-      folioId: folio.id,
-      chargeType: 'ROOM_RATE',
-      description: `Room charge - ${businessDateStr}`,
-      quantity: 1,
-      unitPrice: nightlyRate,
-      amount: nightlyRate,
-      businessDate: businessDateObj,
-      postingKey: finalPostingKey,
-      postedBy: userId,
-    },
-  });
-
-  await recordAuditLog({
+  const { charge } = await postChargeWithTaxesInTx(tx, {
+    folioId: folio.id,
     hotelId: reservation.hotelId,
-    userId,
-    action: AUDIT_ACTIONS.FOLIO_CHARGE_POSTED,
-    entityType: 'FolioCharge',
-    entityId: charge.id,
-    changes: {
-      folioId: folio.id,
+    chargeType: 'ROOM_RATE',
+    description: `Room charge - ${businessDateStr}`,
+    quantity: 1,
+    unitPrice: rateDecimal,
+    businessDate: businessDateObj,
+    postingKey: finalPostingKey,
+    postedBy: userId,
+    taxable: true,
+    auditChangesExtra: {
       reservationId: reservation.id,
-      chargeType: 'ROOM_RATE',
-      businessDate: businessDateStr,
-      postingKey: finalPostingKey,
-      amount: nightlyRate.toString(),
     },
-    tx,
   });
 
   return charge;
@@ -233,54 +217,51 @@ export async function addCharge(
     );
   }
 
-  const amount = roundMoney(amountDecimal);
-
   return prisma.$transaction(async (tx) => {
     const folio = await tx.folio.findFirst({
       where: hotelId
         ? { id: folioId, reservation: { hotelId } }
         : { id: folioId },
-      include: { reservation: { select: { hotelId: true } } },
+      include: {
+        reservation: {
+          select: {
+            hotelId: true,
+            hotel: { select: { timezone: true } },
+          },
+        },
+      },
     });
     if (!folio) throw new AppError('Folio not found', 404, ErrorCode.NOT_FOUND);
     if (folio.status !== 'OPEN') {
       throw new AppError('Cannot add charges to a closed folio', 400, ErrorCode.BAD_REQUEST);
     }
 
-    const charge = await tx.folioCharge.create({
-      data: {
-        folioId,
-        chargeType: input.chargeType as any,
-        description: input.description,
-        quantity: input.quantity,
-        unitPrice: input.unitPrice,
-        amount,
-        ...(input.businessDate ? { businessDate: new Date(input.businessDate) } : {}),
-        ...(input.reversesChargeId ? { reversesChargeId: input.reversesChargeId } : {}),
-        ...(input.parentChargeId ? { parentChargeId: input.parentChargeId } : {}),
-        ...(input.postingKey ? { postingKey: input.postingKey } : {}),
-        postedBy,
-      },
+    const effectiveHotelId = hotelId ?? folio.reservation.hotelId;
+    const hotelTimezone = folio.reservation.hotel?.timezone || 'Africa/Addis_Ababa';
+    const businessDateStr = input.businessDate
+      ? formatDateOnly(input.businessDate)
+      : todayInHotelTz(hotelTimezone);
+    const businessDateObj = new Date(`${businessDateStr}T00:00:00.000Z`);
+
+    const { charge, taxCharges } = await postChargeWithTaxesInTx(tx, {
+      folioId,
+      hotelId: effectiveHotelId,
+      chargeType: input.chargeType as any,
+      description: input.description,
+      quantity: input.quantity,
+      unitPrice,
+      businessDate: businessDateObj,
+      postedBy,
+      taxable: input.taxable,
+      reversesChargeId: input.reversesChargeId ?? null,
+      parentChargeId: input.parentChargeId ?? null,
+      postingKey: input.postingKey ?? null,
     });
 
-    await recordAuditLog({
-      hotelId: hotelId ?? folio.reservation.hotelId,
-      userId: postedBy,
-      action: AUDIT_ACTIONS.FOLIO_CHARGE_POSTED,
-      entityType: 'FolioCharge',
-      entityId: charge.id,
-      changes: {
-        folioId,
-        chargeType: input.chargeType,
-        description: input.description,
-        quantity: input.quantity,
-        unitPrice: input.unitPrice.toString(),
-        amount: amount.toString(),
-      },
-      tx,
-    });
-
-    return charge;
+    return {
+      ...charge,
+      taxCharges,
+    };
   });
 }
 
@@ -309,6 +290,7 @@ async function createChargeReversalRow(
       unitPrice: original.unitPrice,
       amount: reversalAmount,
       businessDate,
+      taxable: false,
       reversesChargeId: original.id,
       parentChargeId,
       postingKey: null,

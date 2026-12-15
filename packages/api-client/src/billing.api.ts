@@ -30,6 +30,7 @@ export interface FolioChargeItem {
   quantity: number;
   unitPrice: number | string;
   businessDate?: string | null;
+  taxable?: boolean;
   reversesChargeId?: string | null;
   parentChargeId?: string | null;
   postingKey?: string | null;
@@ -78,6 +79,7 @@ export interface AddChargePayload {
   quantity: number;
   unitPrice: number;
   businessDate?: string;
+  taxable?: boolean;
 }
 
 export interface AddPaymentPayload {

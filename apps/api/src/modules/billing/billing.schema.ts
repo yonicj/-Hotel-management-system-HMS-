@@ -18,6 +18,7 @@ export const addChargeSchema = z.object({
   quantity: z.number().int().min(1, 'Quantity must be at least 1'),
   unitPrice: z.number().positive('Unit price must be greater than zero'),
   businessDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  taxable: z.boolean().optional(),
   reversesChargeId: z.string().uuid().optional(),
   parentChargeId: z.string().uuid().optional(),
   postingKey: z.string().min(1).optional(),
