@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import * as service from './billing.service';
+import * as invoicesService from '../invoices/invoices.service';
 import { sendSuccess, sendCreated } from '../../shared/utils/response';
 
 export async function getFolio(req: Request, res: Response, next: NextFunction) {
@@ -85,6 +86,23 @@ export async function closeFolio(req: Request, res: Response, next: NextFunction
 export async function getInvoice(req: Request, res: Response, next: NextFunction) {
   try {
     sendSuccess(res, await service.getInvoice(req.params.id, req.user!.hotelId));
+  } catch (e) {
+    next(e);
+  }
+}
+
+export async function issueInvoice(req: Request, res: Response, next: NextFunction) {
+  try {
+    sendCreated(
+      res,
+      await invoicesService.issueInvoiceForFolio(
+        req.params.id,
+        req.user!.hotelId,
+        req.body,
+        req.user!.userId
+      ),
+      'Invoice issued'
+    );
   } catch (e) {
     next(e);
   }

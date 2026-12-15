@@ -357,6 +357,7 @@ export async function postChargeWithTaxesInTx(
       data: {
         folioId: params.folioId,
         chargeType: 'TAX',
+        taxCode: taxLine.code as any,
         description: taxLine.description,
         quantity: 1,
         unitPrice: taxAmount,

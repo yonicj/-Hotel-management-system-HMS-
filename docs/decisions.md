@@ -147,4 +147,11 @@
   - Reversing a charge via `POST /api/billing/:folioId/charges/:chargeId/reverse` automatically reverses all linked child `TAX` lines in the same transaction.
   - Updating, adding, or deactivating a `TaxRule` affects **only future charges**; existing ledger rows remain immutable.
 
+### 2.11. Invoice Numbering Year & Fiscal Receipt Policy *(NEEDS PILOT HOTEL ACCOUNTANT CONFIRMATION)*
+> **Confirmation Status:** **NEEDS PILOT HOTEL ACCOUNTANT CONFIRMATION.**  
+> Before production cutover, ask the pilot hotel's chief accountant:
+> 1. **Gregorian Calendar Year vs. Ethiopian Fiscal Year (Hamle 1 – Sene 30):** Currently, gap-free invoice and credit-note numbers (`INV-2026-000001`, `CN-2026-000001`) key `invoice_counters` by the **Gregorian calendar year** in the hotel's local timezone. Confirm whether Ethiopian tax reporting requires resetting counters on the **Ethiopian fiscal year** (e.g., EFY 2018/2019 starting Hamle 1 / July 8) instead of January 1.
+> 2. **Fiscal Machine Receipt Gate:** `hotel.requireFiscalReceiptBeforeCheckout` defaults to `false`. Confirm whether check-out should stay unblocked or require a `ManualFiscalProvider` receipt number (`fiscalReceiptNumber`) before completing guest check-out.
+
+
 

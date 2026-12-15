@@ -11,12 +11,19 @@ import {
   closeFolioSchema,
   reverseChargeSchema,
 } from './billing.schema';
+import { issueInvoiceSchema } from '../invoices/invoices.schema';
 
 const router = Router();
 router.use(authenticate);
 
 router.get('/:id', authorize(PERMISSIONS.BILLING_READ), ctrl.getFolio);
 router.get('/:id/invoice', authorize(PERMISSIONS.BILLING_READ), ctrl.getInvoice);
+router.post(
+  '/:id/invoices',
+  authorize(PERMISSIONS.BILLING_CREATE),
+  validate(issueInvoiceSchema),
+  ctrl.issueInvoice
+);
 router.post('/:id/charges', authorize(PERMISSIONS.BILLING_CREATE), validate(addChargeSchema), ctrl.addCharge);
 router.post(
   '/:id/charges/:chargeId/reverse',

@@ -836,6 +836,7 @@ export async function checkOut(
         where: { id: reservationId },
         include: {
           room: true,
+          hotel: { select: { requireFiscalReceiptBeforeCheckout: true } },
         },
       });
 
@@ -901,6 +902,24 @@ export async function checkOut(
       }
 
       const addisDateStr = todayDateStr;
+
+      if (reservation.hotel?.requireFiscalReceiptBeforeCheckout) {
+        const fiscalizedInvoice = await tx.invoice.findFirst({
+          where: {
+            reservationId,
+            type: 'INVOICE',
+            fiscalReceiptNumber: { not: null },
+          },
+          select: { id: true },
+        });
+        if (!fiscalizedInvoice) {
+          throw new AppError(
+            'A fiscal receipt number is required on an issued invoice before check-out',
+            409,
+            ErrorCode.CONFLICT
+          );
+        }
+      }
 
       // 4. Finalize check-out: Close ALL open folios
       if (openFolios.length > 0) {

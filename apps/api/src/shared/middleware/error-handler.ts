@@ -137,7 +137,11 @@ export function errorHandler(
   if (
     errMsg.includes('audit_logs is append-only') ||
     errMsg.includes('Financial records cannot be deleted') ||
-    errMsg.includes('Cannot modify immutable financial columns')
+    errMsg.includes('Cannot modify immutable financial columns') ||
+    errMsg.includes('Invoice lines are immutable') ||
+    errMsg.includes('Invoices cannot be deleted') ||
+    errMsg.includes('Invoices are immutable') ||
+    errMsg.includes('Fiscal field ')
   ) {
     const response: ApiErrorResponse = {
       error: {
@@ -146,6 +150,8 @@ export function errorHandler(
           ? 'audit_logs is append-only; updates and deletes are forbidden'
           : errMsg.includes('Cannot modify immutable financial columns')
           ? 'Financial ledger columns cannot be modified; create a reversal charge instead.'
+          : errMsg.includes('Invoice') || errMsg.includes('Fiscal field ')
+          ? 'Invoices and invoice lines are immutable; issue a credit note or set fiscal fields once.'
           : 'Financial records cannot be deleted. Use reversal or refund instead.',
         details: anyErr?.meta ?? null,
       },

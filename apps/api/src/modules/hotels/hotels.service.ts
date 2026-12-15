@@ -53,6 +53,7 @@ export async function updateHotel(
           timezone: existing.timezone,
           currency: existing.currency,
           taxInclusivePricing: existing.taxInclusivePricing,
+          requireFiscalReceiptBeforeCheckout: existing.requireFiscalReceiptBeforeCheckout,
           checkInTime: existing.checkInTime,
           checkOutTime: existing.checkOutTime,
           pendingHoldHours: existing.pendingHoldHours,

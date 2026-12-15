@@ -19,6 +19,7 @@ export const updateHotelSchema = z.object({
   timezone: z.string().min(1).refine(isValidTimeZone, 'Invalid IANA timezone').optional(),
   currency: z.string().min(3).max(10).optional(),
   taxInclusivePricing: z.boolean().optional(),
+  requireFiscalReceiptBeforeCheckout: z.boolean().optional(),
   checkInTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected HH:mm').optional(),
   checkOutTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected HH:mm').optional(),
   pendingHoldHours: z.number().int().min(1).max(720).optional(),
