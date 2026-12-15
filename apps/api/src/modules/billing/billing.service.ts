@@ -14,6 +14,8 @@ import {
   AddRefundInput,
   CloseFolioInput,
   ELECTRONIC_PAYMENT_METHODS,
+  ListFoliosQuery,
+  ListPaymentsQuery,
   ReverseChargeInput,
 } from './billing.schema';
 
@@ -177,10 +179,372 @@ async function getFolioOrThrow(folioId: string, hotelId?: string) {
     where: hotelId
       ? { id: folioId, reservation: { hotelId } }
       : { id: folioId },
-    include: { charges: true, payments: true, refunds: true },
+    include: {
+      charges: { orderBy: { postedAt: 'asc' } },
+      payments: { orderBy: { processedAt: 'desc' } },
+      refunds: { orderBy: { processedAt: 'desc' } },
+      reservation: {
+        select: {
+          id: true,
+          confirmationNumber: true,
+          status: true,
+          checkInDate: true,
+          checkOutDate: true,
+          room: { select: { id: true, roomNumber: true } },
+          roomType: { select: { id: true, name: true } },
+          reservationGuests: {
+            where: { isPrimary: true },
+            take: 1,
+            include: {
+              guest: {
+                select: {
+                  id: true,
+                  firstName: true,
+                  lastName: true,
+                  phone: true,
+                  email: true,
+                },
+              },
+            },
+          },
+        },
+      },
+      invoices: {
+        select: {
+          id: true,
+          invoiceNumber: true,
+          type: true,
+          totalAmount: true,
+          issuedAt: true,
+          relatedInvoiceId: true,
+          fiscalReceiptNumber: true,
+        },
+        orderBy: { issuedAt: 'desc' },
+      },
+    },
   });
   if (!folio) throw new AppError('Folio not found', 404, ErrorCode.NOT_FOUND);
   return folio;
+}
+
+export async function listFolios(hotelId: string, query: ListFoliosQuery) {
+  const page = query.page ?? 1;
+  const limit = query.limit ?? 25;
+  const skip = (page - 1) * limit;
+  const search = query.search?.trim();
+
+  const where: Prisma.FolioWhereInput = {
+    reservation: {
+      hotelId,
+      ...(query.reservationId ? { id: query.reservationId } : {}),
+    },
+    ...(query.status ? { status: query.status } : {}),
+    ...(search
+      ? {
+          OR: [
+            { folioNumber: { contains: search, mode: 'insensitive' } },
+            {
+              reservation: {
+                confirmationNumber: { contains: search, mode: 'insensitive' },
+              },
+            },
+            {
+              reservation: {
+                room: { roomNumber: { contains: search, mode: 'insensitive' } },
+              },
+            },
+            {
+              reservation: {
+                reservationGuests: {
+                  some: {
+                    guest: {
+                      OR: [
+                        { firstName: { contains: search, mode: 'insensitive' } },
+                        { lastName: { contains: search, mode: 'insensitive' } },
+                        { phone: { contains: search, mode: 'insensitive' } },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        }
+      : {}),
+  };
+
+  const [total, folios] = await Promise.all([
+    prisma.folio.count({ where }),
+    prisma.folio.findMany({
+      where,
+      include: {
+        charges: { select: { amount: true } },
+        payments: { select: { amount: true, status: true } },
+        refunds: { select: { amount: true, status: true } },
+        invoices: {
+          select: { id: true, invoiceNumber: true, type: true },
+          orderBy: { issuedAt: 'desc' },
+        },
+        reservation: {
+          select: {
+            id: true,
+            confirmationNumber: true,
+            status: true,
+            checkInDate: true,
+            checkOutDate: true,
+            room: { select: { id: true, roomNumber: true } },
+            roomType: { select: { id: true, name: true } },
+            reservationGuests: {
+              where: { isPrimary: true },
+              take: 1,
+              include: {
+                guest: {
+                  select: {
+                    id: true,
+                    firstName: true,
+                    lastName: true,
+                    phone: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take: limit,
+    }),
+  ]);
+
+  const items = folios.map((f) => {
+    const { totalCharges, totalPayments, totalRefunds, balance } = calculateFolioBalance(f);
+    const primaryGuest = f.reservation?.reservationGuests?.[0]?.guest;
+    const latestInvoice = f.invoices.find((inv) => inv.type === 'INVOICE') ?? f.invoices[0] ?? null;
+
+    return {
+      id: f.id,
+      folioNumber: f.folioNumber,
+      status: f.status,
+      reservationId: f.reservationId,
+      confirmationNumber: f.reservation?.confirmationNumber ?? '—',
+      reservationStatus: f.reservation?.status ?? 'CONFIRMED',
+      checkInDate: f.reservation?.checkInDate ?? null,
+      checkOutDate: f.reservation?.checkOutDate ?? null,
+      roomNumber: f.reservation?.room?.roomNumber ?? null,
+      roomTypeName: f.reservation?.roomType?.name ?? null,
+      guestName: primaryGuest
+        ? `${primaryGuest.firstName} ${primaryGuest.lastName}`.trim()
+        : 'Unknown Guest',
+      guestPhone: primaryGuest?.phone ?? null,
+      totalCharges: roundMoney(totalCharges),
+      totalPayments: roundMoney(totalPayments),
+      totalRefunds: roundMoney(totalRefunds),
+      balance: roundMoney(balance),
+      invoiceCount: f.invoices.length,
+      latestInvoiceNumber: latestInvoice?.invoiceNumber ?? null,
+      latestInvoiceId: latestInvoice?.id ?? null,
+      createdAt: f.createdAt,
+    };
+  });
+
+  return {
+    items,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  };
+}
+
+export async function listPaymentsAndRefunds(hotelId: string, query: ListPaymentsQuery) {
+  const page = query.page ?? 1;
+  const limit = query.limit ?? 25;
+  const skip = (page - 1) * limit;
+  const search = query.search?.trim();
+
+  const dateFilter: Prisma.DateTimeFilter = {};
+  if (query.from) {
+    dateFilter.gte = new Date(`${query.from}T00:00:00.000Z`);
+  }
+  if (query.to) {
+    dateFilter.lte = new Date(`${query.to}T23:59:59.999Z`);
+  }
+
+  const where: Prisma.PaymentWhereInput = {
+    folio: { reservation: { hotelId } },
+    ...(query.method ? { method: query.method as any } : {}),
+    ...(query.status ? { status: query.status as any } : {}),
+    ...(query.from || query.to ? { processedAt: dateFilter } : {}),
+    ...(search
+      ? {
+          OR: [
+            { referenceNumber: { contains: search, mode: 'insensitive' } },
+            { folio: { folioNumber: { contains: search, mode: 'insensitive' } } },
+            {
+              folio: {
+                reservation: {
+                  confirmationNumber: { contains: search, mode: 'insensitive' },
+                },
+              },
+            },
+            {
+              folio: {
+                reservation: {
+                  reservationGuests: {
+                    some: {
+                      guest: {
+                        OR: [
+                          { firstName: { contains: search, mode: 'insensitive' } },
+                          { lastName: { contains: search, mode: 'insensitive' } },
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        }
+      : {}),
+  };
+
+  const refundWhere: Prisma.RefundWhereInput = {
+    folio: { reservation: { hotelId } },
+    ...(query.method ? { method: query.method as any } : {}),
+    ...(query.from || query.to ? { processedAt: dateFilter } : {}),
+    ...(search
+      ? {
+          OR: [
+            { referenceNumber: { contains: search, mode: 'insensitive' } },
+            { reason: { contains: search, mode: 'insensitive' } },
+            { folio: { folioNumber: { contains: search, mode: 'insensitive' } } },
+          ],
+        }
+      : {}),
+  };
+
+  const [total, payments, refunds, allMatchingForSummary] = await Promise.all([
+    prisma.payment.count({ where }),
+    prisma.payment.findMany({
+      where,
+      include: {
+        folio: {
+          select: {
+            id: true,
+            folioNumber: true,
+            status: true,
+            reservation: {
+              select: {
+                id: true,
+                confirmationNumber: true,
+                reservationGuests: {
+                  where: { isPrimary: true },
+                  take: 1,
+                  include: {
+                    guest: { select: { firstName: true, lastName: true, phone: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        refunds: {
+          where: { status: { not: 'FAILED' } },
+          select: { amount: true },
+        },
+      },
+      orderBy: { processedAt: 'desc' },
+      skip,
+      take: limit,
+    }),
+    prisma.refund.findMany({
+      where: refundWhere,
+      include: {
+        folio: { select: { id: true, folioNumber: true, status: true } },
+        payment: { select: { id: true, method: true, referenceNumber: true } },
+      },
+      orderBy: { processedAt: 'desc' },
+      take: 50,
+    }),
+    prisma.payment.findMany({
+      where: { ...where, status: 'COMPLETED' },
+      select: { method: true, amount: true },
+    }),
+  ]);
+
+  const summaryMap = new Map<string, { total: Decimal; count: number }>();
+  for (const row of allMatchingForSummary) {
+    const entry = summaryMap.get(row.method) ?? { total: new Decimal(0), count: 0 };
+    entry.total = entry.total.plus(new Decimal(row.amount.toString()));
+    entry.count += 1;
+    summaryMap.set(row.method, entry);
+  }
+
+  const summaryByMethod = Array.from(summaryMap.entries()).map(([method, data]) => ({
+    method,
+    total: roundMoney(data.total),
+    count: data.count,
+  }));
+
+  const mappedPayments = payments.map((p) => {
+    const refundedDecimal = p.refunds.reduce(
+      (sum, r) => sum.plus(new Decimal(r.amount.toString())),
+      new Decimal(0)
+    );
+    const amountDecimal = new Decimal(p.amount.toString());
+    const remainingRefundable = Decimal.max(new Decimal(0), amountDecimal.minus(refundedDecimal));
+    const primaryGuest = p.folio.reservation?.reservationGuests?.[0]?.guest;
+
+    return {
+      id: p.id,
+      folioId: p.folioId,
+      folioNumber: p.folio.folioNumber,
+      folioStatus: p.folio.status,
+      reservationId: p.reservationId,
+      confirmationNumber: p.folio.reservation?.confirmationNumber ?? '—',
+      guestName: primaryGuest
+        ? `${primaryGuest.firstName} ${primaryGuest.lastName}`.trim()
+        : 'Unknown Guest',
+      cashierShiftId: p.cashierShiftId,
+      amount: roundMoney(amountDecimal),
+      refundedAmount: roundMoney(refundedDecimal),
+      remainingRefundable: roundMoney(remainingRefundable),
+      method: p.method,
+      referenceNumber: p.referenceNumber,
+      status: p.status,
+      processedAt: p.processedAt,
+    };
+  });
+
+  const mappedRefunds = refunds.map((r) => ({
+    id: r.id,
+    paymentId: r.paymentId,
+    folioId: r.folioId,
+    folioNumber: r.folio.folioNumber,
+    folioStatus: r.folio.status,
+    cashierShiftId: r.cashierShiftId,
+    amount: roundMoney(r.amount),
+    method: r.method,
+    referenceNumber: r.referenceNumber,
+    reason: r.reason,
+    status: r.status,
+    processedAt: r.processedAt,
+  }));
+
+  return {
+    items: mappedPayments,
+    refunds: mappedRefunds,
+    summaryByMethod,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    },
+  };
 }
 
 export async function getFolio(folioId: string, hotelId?: string) {

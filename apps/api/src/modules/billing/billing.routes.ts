@@ -9,6 +9,8 @@ import {
   addPaymentSchema,
   addRefundSchema,
   closeFolioSchema,
+  listFoliosQuerySchema,
+  listPaymentsQuerySchema,
   reverseChargeSchema,
 } from './billing.schema';
 import { issueInvoiceSchema } from '../invoices/invoices.schema';
@@ -16,6 +18,18 @@ import { issueInvoiceSchema } from '../invoices/invoices.schema';
 const router = Router();
 router.use(authenticate);
 
+router.get(
+  '/',
+  authorize(PERMISSIONS.BILLING_READ),
+  validate(listFoliosQuerySchema, 'query'),
+  ctrl.listFolios
+);
+router.get(
+  '/payments',
+  authorize(PERMISSIONS.BILLING_READ),
+  validate(listPaymentsQuerySchema, 'query'),
+  ctrl.listPayments
+);
 router.get('/:id', authorize(PERMISSIONS.BILLING_READ), ctrl.getFolio);
 router.get('/:id/invoice', authorize(PERMISSIONS.BILLING_READ), ctrl.getInvoice);
 router.post(

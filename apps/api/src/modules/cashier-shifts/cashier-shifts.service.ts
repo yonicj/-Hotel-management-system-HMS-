@@ -7,37 +7,89 @@ import { AppError } from '../../shared/utils/app-error';
 import { AUDIT_ACTIONS, recordAuditLog } from '../../shared/utils/audit';
 import { CloseShiftInput, ListShiftsQuery, OpenShiftInput } from './cashier-shifts.schema';
 
+const ALL_PAYMENT_METHODS = [
+  'CASH',
+  'CREDIT_CARD',
+  'DEBIT_CARD',
+  'BANK_TRANSFER',
+  'TELEBIRR',
+  'CBE_BIRR',
+  'VOUCHER',
+] as const;
+
 async function computeShiftCashSummary(
   tx: Prisma.TransactionClient | typeof prisma,
   shift: { id: string; openingFloat: Decimal.Value }
 ) {
-  const [cashPayments, cashRefunds] = await Promise.all([
+  const [payments, refunds] = await Promise.all([
     tx.payment.findMany({
-      where: { cashierShiftId: shift.id, method: 'CASH', status: 'COMPLETED' },
-      select: { amount: true },
+      where: { cashierShiftId: shift.id, status: 'COMPLETED' },
+      select: { amount: true, method: true },
     }),
     tx.refund.findMany({
-      where: { cashierShiftId: shift.id, method: 'CASH', status: { not: 'FAILED' } },
-      select: { amount: true },
+      where: { cashierShiftId: shift.id, status: { not: 'FAILED' } },
+      select: { amount: true, method: true },
     }),
   ]);
 
-  const cashPaymentsTotal = cashPayments.reduce(
-    (sum, p) => sum.plus(new Decimal(p.amount.toString())),
-    new Decimal(0)
-  );
-  const cashRefundsTotal = cashRefunds.reduce(
-    (sum, r) => sum.plus(new Decimal(r.amount.toString())),
-    new Decimal(0)
-  );
+  const methodTotals = new Map<
+    string,
+    { paymentsTotal: Decimal; paymentsCount: number; refundsTotal: Decimal; refundsCount: number }
+  >();
+  for (const method of ALL_PAYMENT_METHODS) {
+    methodTotals.set(method, {
+      paymentsTotal: new Decimal(0),
+      paymentsCount: 0,
+      refundsTotal: new Decimal(0),
+      refundsCount: 0,
+    });
+  }
+
+  for (const p of payments) {
+    const entry = methodTotals.get(p.method) ?? {
+      paymentsTotal: new Decimal(0),
+      paymentsCount: 0,
+      refundsTotal: new Decimal(0),
+      refundsCount: 0,
+    };
+    entry.paymentsTotal = entry.paymentsTotal.plus(new Decimal(p.amount.toString()));
+    entry.paymentsCount += 1;
+    methodTotals.set(p.method, entry);
+  }
+
+  for (const r of refunds) {
+    const entry = methodTotals.get(r.method) ?? {
+      paymentsTotal: new Decimal(0),
+      paymentsCount: 0,
+      refundsTotal: new Decimal(0),
+      refundsCount: 0,
+    };
+    entry.refundsTotal = entry.refundsTotal.plus(new Decimal(r.amount.toString()));
+    entry.refundsCount += 1;
+    methodTotals.set(r.method, entry);
+  }
+
+  const cashEntry = methodTotals.get('CASH')!;
+  const cashPaymentsTotal = cashEntry.paymentsTotal;
+  const cashRefundsTotal = cashEntry.refundsTotal;
   const openingFloat = new Decimal(shift.openingFloat.toString());
   const expectedCash = openingFloat.plus(cashPaymentsTotal).minus(cashRefundsTotal);
+
+  const totalsByMethod = Array.from(methodTotals.entries()).map(([method, data]) => ({
+    method,
+    paymentsTotal: roundMoney(data.paymentsTotal),
+    paymentsCount: data.paymentsCount,
+    refundsTotal: roundMoney(data.refundsTotal),
+    refundsCount: data.refundsCount,
+    netTotal: roundMoney(data.paymentsTotal.minus(data.refundsTotal)),
+  }));
 
   return {
     openingFloat,
     cashPaymentsTotal,
     cashRefundsTotal,
     expectedCash,
+    totalsByMethod,
   };
 }
 
@@ -112,6 +164,7 @@ export async function getCurrentShift(hotelId: string, userId: string) {
     cashPaymentsTotal: roundMoney(summary.cashPaymentsTotal),
     cashRefundsTotal: roundMoney(summary.cashRefundsTotal),
     expectedCash: roundMoney(summary.expectedCash),
+    totalsByMethod: summary.totalsByMethod,
   };
 }
 

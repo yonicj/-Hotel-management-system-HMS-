@@ -2,6 +2,15 @@ import { AxiosInstance } from 'axios';
 
 export type CashierShiftStatus = 'OPEN' | 'CLOSED';
 
+export interface ShiftMethodSummary {
+  method: string;
+  paymentsTotal: number;
+  paymentsCount: number;
+  refundsTotal: number;
+  refundsCount: number;
+  netTotal: number;
+}
+
 export interface CashierShiftItem {
   id: string;
   hotelId: string;
@@ -16,6 +25,17 @@ export interface CashierShiftItem {
   notes?: string | null;
   cashPaymentsTotal?: number;
   cashRefundsTotal?: number;
+  totalsByMethod?: ShiftMethodSummary[];
+  user?: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+  };
+  _count?: {
+    payments: number;
+    refunds: number;
+  };
 }
 
 export interface OpenShiftPayload {

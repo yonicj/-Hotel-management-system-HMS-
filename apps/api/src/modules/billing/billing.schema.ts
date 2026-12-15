@@ -92,8 +92,38 @@ export const reverseChargeSchema = z.object({
   reason: z.string().trim().min(1, 'Reversal reason is required'),
 });
 
+export const listFoliosQuerySchema = z.object({
+  status: z.enum(['OPEN', 'CLOSED']).optional(),
+  search: z.string().trim().optional(),
+  reservationId: z.string().uuid().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+export const listPaymentsQuerySchema = z.object({
+  method: z
+    .enum([
+      'CASH',
+      'CREDIT_CARD',
+      'DEBIT_CARD',
+      'BANK_TRANSFER',
+      'TELEBIRR',
+      'CBE_BIRR',
+      'VOUCHER',
+    ])
+    .optional(),
+  status: z.string().trim().optional(),
+  search: z.string().trim().optional(),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+
 export type AddChargeInput = z.infer<typeof addChargeSchema>;
 export type AddPaymentInput = z.infer<typeof addPaymentSchema>;
 export type AddRefundInput = z.infer<typeof addRefundSchema>;
 export type CloseFolioInput = z.infer<typeof closeFolioSchema>;
 export type ReverseChargeInput = z.infer<typeof reverseChargeSchema>;
+export type ListFoliosQuery = z.infer<typeof listFoliosQuerySchema>;
+export type ListPaymentsQuery = z.infer<typeof listPaymentsQuerySchema>;

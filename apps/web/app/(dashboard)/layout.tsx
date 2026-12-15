@@ -271,7 +271,7 @@ export default function DashboardLayout({
 
       {/* ─── Role-Aware Sidebar ────────────────────────────────────────────── */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-50 w-64 bg-slate-900 text-slate-300 flex flex-col border-r border-slate-800 transition-transform duration-200 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        className={`print:hidden fixed top-0 bottom-0 left-0 z-50 w-64 bg-slate-900 text-slate-300 flex flex-col border-r border-slate-800 transition-transform duration-200 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
       >
         {/* Brand Header */}
@@ -308,7 +308,8 @@ export default function DashboardLayout({
                 )}
                 {accessibleItems.map((item) => {
                   const Icon = item.icon;
-                  const isActive = pathname === item.href;
+                  const isActive =
+                    pathname === item.href || pathname.startsWith(`${item.href}/`);
 
                   return (
                     <a
@@ -357,9 +358,9 @@ export default function DashboardLayout({
       </aside>
 
       {/* ─── Main Content Area ────────────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
+      <div className="flex-1 flex flex-col min-w-0 lg:pl-64 print:pl-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shadow-sm">
+        <header className="print:hidden sticky top-0 z-30 h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shadow-sm">
           {/* Left: Mobile Toggle & Hotel Indicator */}
           <div className="flex items-center gap-4">
             <button
@@ -400,7 +401,7 @@ export default function DashboardLayout({
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 p-6 md:p-8 overflow-auto">{children}</main>
+        <main className="flex-1 p-6 md:p-8 overflow-auto print:p-0 print:overflow-visible">{children}</main>
       </div>
     </div>
   );

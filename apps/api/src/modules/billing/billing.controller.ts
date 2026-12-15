@@ -3,6 +3,22 @@ import * as service from './billing.service';
 import * as invoicesService from '../invoices/invoices.service';
 import { sendSuccess, sendCreated } from '../../shared/utils/response';
 
+export async function listFolios(req: Request, res: Response, next: NextFunction) {
+  try {
+    sendSuccess(res, await service.listFolios(req.user!.hotelId, req.query as any));
+  } catch (e) {
+    next(e);
+  }
+}
+
+export async function listPayments(req: Request, res: Response, next: NextFunction) {
+  try {
+    sendSuccess(res, await service.listPaymentsAndRefunds(req.user!.hotelId, req.query as any));
+  } catch (e) {
+    next(e);
+  }
+}
+
 export async function getFolio(req: Request, res: Response, next: NextFunction) {
   try {
     sendSuccess(res, await service.getFolio(req.params.id, req.user!.hotelId));

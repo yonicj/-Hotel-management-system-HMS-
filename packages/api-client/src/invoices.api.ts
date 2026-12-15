@@ -40,6 +40,81 @@ export interface InvoiceItem {
   issuedBy: string;
   issuedAt: string;
   lines?: InvoiceLineItem[];
+  hotel?: {
+    id: string;
+    name: string;
+    address?: string | null;
+    city?: string | null;
+    country?: string | null;
+    phone?: string | null;
+    email?: string | null;
+    currency: string;
+    timezone: string;
+  } | null;
+  guest?: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    email?: string | null;
+    phone: string;
+    nationality?: string | null;
+    idType?: string | null;
+    idNumber?: string | null;
+  } | null;
+  reservation?: {
+    id: string;
+    confirmationNumber: string;
+    checkInDate: string;
+    checkOutDate: string;
+    status: string;
+    room?: {
+      id: string;
+      roomNumber: string;
+      roomType?: { id: string; name: string } | null;
+    } | null;
+  } | null;
+  folio?: {
+    id: string;
+    folioNumber: string;
+    status: string;
+    payments?: Array<{
+      id: string;
+      amount: number | string;
+      method: string;
+      referenceNumber?: string | null;
+      status: string;
+      processedAt: string;
+    }>;
+    refunds?: Array<{
+      id: string;
+      amount: number | string;
+      method: string;
+      referenceNumber?: string | null;
+      reason: string;
+      status: string;
+      processedAt: string;
+    }>;
+  } | null;
+  issuedByUser?: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+  } | null;
+  relatedInvoice?: {
+    id: string;
+    invoiceNumber: string;
+    type: InvoiceType;
+    totalAmount: number | string;
+  } | null;
+  creditNotes?: Array<{
+    id: string;
+    invoiceNumber: string;
+    type: InvoiceType;
+    totalAmount: number | string;
+    reason?: string | null;
+    issuedAt: string;
+  }>;
 }
 
 export interface IssueInvoicePayload {
