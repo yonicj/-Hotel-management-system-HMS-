@@ -146,7 +146,7 @@ const NAV_GROUPS: { groupName?: string; items: NavItem[] }[] = [
         label: 'Settings',
         href: '/settings',
         icon: Settings,
-        perms: ['hotels:read', 'users:read', 'roles:read'],
+        perms: ['hotels:update', 'users:read', 'roles:read'],
       },
     ],
   },

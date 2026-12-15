@@ -31,3 +31,9 @@ export async function getHousekeepingSummary(req: Request, res: Response, next: 
 export async function getGuestLedger(req: Request, res: Response, next: NextFunction) {
   try { sendSuccess(res, await service.getGuestLedger(req.user!.hotelId)); } catch (e) { next(e); }
 }
+export async function getTaxReport(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { from, to, folioId } = req.query as Record<string, string | undefined>;
+    sendSuccess(res, await service.getTaxReport(req.user!.hotelId, from, to, folioId));
+  } catch (e) { next(e); }
+}

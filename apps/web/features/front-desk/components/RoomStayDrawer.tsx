@@ -713,101 +713,9 @@ export const RoomStayDrawer: React.FC<RoomStayDrawerProps> = ({
               })}
             </div>
 
-            {/* Tab 1: Folio Lines, Service Order Picker, Post Charge, Take Payment */}
+            {/* Tab 1: Folio Lines, Post Charge, Take Payment, Service Order Picker */}
             {activeTab === 'folio' && (
               <div className="space-y-5">
-                {openFolios.length > 0 && reservation?.status === 'CHECKED_IN' && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      addServiceOrderMutation.mutate();
-                    }}
-                    className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-900">
-                        <Sparkles className="w-4 h-4 text-emerald-600" />
-                        Order Catalogue Service
-                      </div>
-                      {selectedService && (
-                        <span className="text-xs font-semibold text-emerald-800 tabular-nums">
-                          Subtotal: {formatETB(Number(selectedService.unitPrice) * serviceQty)}
-                          {selectedService.isTaxable ? ' + taxes' : ' (tax-exempt)'}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                      <select
-                        aria-label="Select catalogue service"
-                        value={selectedServiceId}
-                        onChange={(e) => setSelectedServiceId(e.target.value)}
-                        disabled={isLoadingServices}
-                        className="sm:col-span-2 px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
-                      >
-                        <option value="">
-                          {isLoadingServices
-                            ? 'Loading active services...'
-                            : activeServices.length === 0
-                            ? 'No active services in catalogue'
-                            : 'Select a service (Laundry, Minibar, Room Service)...'}
-                        </option>
-                        {activeServices.map((svc) => (
-                          <option key={svc.id} value={svc.id}>
-                            {svc.name} ({svc.category}) — {formatETB(svc.unitPrice)}
-                          </option>
-                        ))}
-                      </select>
-
-                      <input
-                        type="number"
-                        aria-label="Service quantity"
-                        min={1}
-                        value={serviceQty}
-                        onChange={(e) => setServiceQty(Math.max(1, Number(e.target.value) || 1))}
-                        placeholder="Qty"
-                        className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
-                      />
-
-                      <Button
-                        type="submit"
-                        size="sm"
-                        variant="primary"
-                        isLoading={addServiceOrderMutation.isPending}
-                        disabled={!selectedServiceId || serviceQty < 1}
-                      >
-                        Post Order
-                      </Button>
-                    </div>
-
-                    <input
-                      type="text"
-                      aria-label="Service order notes"
-                      value={serviceNotes}
-                      onChange={(e) => setServiceNotes(e.target.value)}
-                      placeholder="Optional notes (e.g. Same-day pressing, no ice)..."
-                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                    />
-
-                    {lastServiceOrderSummary && (
-                      <div className="rounded-lg bg-white border border-emerald-200 px-3 py-2 text-[11px] space-y-1">
-                        <div className="flex justify-between font-semibold text-slate-900">
-                          <span>Posted: {lastServiceOrderSummary.description}</span>
-                          <span className="tabular-nums">
-                            {formatETB(lastServiceOrderSummary.chargeAmount)}
-                          </span>
-                        </div>
-                        {lastServiceOrderSummary.taxLines.map((t) => (
-                          <div key={t.id} className="flex justify-between text-slate-600 pl-3">
-                            <span>↳ {t.description}</span>
-                            <span className="tabular-nums">{formatETB(t.amount)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </form>
-                )}
-
                 {/* Folios & Ledger Lines */}
                 {isLoadingFolios ? (
                   <div className="space-y-3 animate-pulse">
@@ -1091,6 +999,98 @@ export const RoomStayDrawer: React.FC<RoomStayDrawerProps> = ({
                       </div>
                     </form>
                   </div>
+                )}
+
+                {openFolios.length > 0 && reservation?.status === 'CHECKED_IN' && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      addServiceOrderMutation.mutate();
+                    }}
+                    className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-900">
+                        <Sparkles className="w-4 h-4 text-emerald-600" />
+                        Order Catalogue Service
+                      </div>
+                      {selectedService && (
+                        <span className="text-xs font-semibold text-emerald-800 tabular-nums">
+                          Subtotal: {formatETB(Number(selectedService.unitPrice) * serviceQty)}
+                          {selectedService.isTaxable ? ' + taxes' : ' (tax-exempt)'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <select
+                        aria-label="Select catalogue service"
+                        value={selectedServiceId}
+                        onChange={(e) => setSelectedServiceId(e.target.value)}
+                        disabled={isLoadingServices}
+                        className="sm:col-span-2 px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="">
+                          {isLoadingServices
+                            ? 'Loading active services...'
+                            : activeServices.length === 0
+                            ? 'No active services in catalogue'
+                            : 'Select a service (Laundry, Minibar, Room Service)...'}
+                        </option>
+                        {activeServices.map((svc) => (
+                          <option key={svc.id} value={svc.id}>
+                            {svc.name} ({svc.category}) — {formatETB(svc.unitPrice)}
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="number"
+                        aria-label="Service quantity"
+                        min={1}
+                        value={serviceQty}
+                        onChange={(e) => setServiceQty(Math.max(1, Number(e.target.value) || 1))}
+                        placeholder="Qty"
+                        className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                      />
+
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="primary"
+                        isLoading={addServiceOrderMutation.isPending}
+                        disabled={!selectedServiceId || serviceQty < 1}
+                      >
+                        Post Order
+                      </Button>
+                    </div>
+
+                    <input
+                      type="text"
+                      aria-label="Service order notes"
+                      value={serviceNotes}
+                      onChange={(e) => setServiceNotes(e.target.value)}
+                      placeholder="Optional notes (e.g. Same-day pressing, no ice)..."
+                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+
+                    {lastServiceOrderSummary && (
+                      <div className="rounded-lg bg-white border border-emerald-200 px-3 py-2 text-[11px] space-y-1">
+                        <div className="flex justify-between font-semibold text-slate-900">
+                          <span>Posted: {lastServiceOrderSummary.description}</span>
+                          <span className="tabular-nums">
+                            {formatETB(lastServiceOrderSummary.chargeAmount)}
+                          </span>
+                        </div>
+                        {lastServiceOrderSummary.taxLines.map((t) => (
+                          <div key={t.id} className="flex justify-between text-slate-600 pl-3">
+                            <span>↳ {t.description}</span>
+                            <span className="tabular-nums">{formatETB(t.amount)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </form>
                 )}
               </div>
             )}

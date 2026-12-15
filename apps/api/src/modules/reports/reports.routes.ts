@@ -12,5 +12,7 @@ router.get('/revenue', authorize(PERMISSIONS.REPORTS_READ), ctrl.getRevenueRepor
 router.get('/arrivals-departures', authorize(PERMISSIONS.REPORTS_READ), ctrl.getArrivalsDeparturesReport);
 router.get('/housekeeping-summary', authorize(PERMISSIONS.REPORTS_READ), ctrl.getHousekeepingSummary);
 router.get('/guest-ledger', authorize(PERMISSIONS.REPORTS_READ), ctrl.getGuestLedger);
+router.get('/tax', authorize(PERMISSIONS.REPORTS_READ), ctrl.getTaxReport);
+router.get('/taxes', authorize(PERMISSIONS.REPORTS_READ), ctrl.getTaxReport);
 
 export default router;
