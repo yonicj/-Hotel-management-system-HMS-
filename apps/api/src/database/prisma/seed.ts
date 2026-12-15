@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { PERMISSIONS, ROLES, splitPermission } from '@ehms/config';
+import { seedDefaultTaxRules } from '../../modules/billing/tax-engine';
 
 const prisma = new PrismaClient();
 
@@ -133,6 +134,9 @@ async function main() {
     PERMISSIONS.BILLING_READ,
     PERMISSIONS.BILLING_CREATE,
     PERMISSIONS.BILLING_UPDATE,
+    PERMISSIONS.SERVICES_READ,
+    PERMISSIONS.SERVICE_ORDERS_READ,
+    PERMISSIONS.SERVICE_ORDERS_CREATE,
   ];
   for (const permKey of receptionistPerms) {
     const perm = allPermissions[permKey];
@@ -161,11 +165,15 @@ async function main() {
     });
   }
 
-  // 5. Accountant: billing read/create/update (NO billing:delete or destructive delete rights), reports read, night audit read/create, reservations/guests read, audit log read
+  // 5. Accountant: billing read/create/update/reverse (NO billing:delete or destructive delete rights), reports read, night audit read/create, reservations/guests read, audit log read
   const accountantPerms = [
     PERMISSIONS.BILLING_READ,
     PERMISSIONS.BILLING_CREATE,
     PERMISSIONS.BILLING_UPDATE,
+    PERMISSIONS.BILLING_REVERSE,
+    PERMISSIONS.PAYMENTS_REFUND,
+    PERMISSIONS.SERVICES_READ,
+    PERMISSIONS.SERVICE_ORDERS_READ,
     PERMISSIONS.REPORTS_READ,
     PERMISSIONS.NIGHT_AUDIT_READ,
     PERMISSIONS.NIGHT_AUDIT_CREATE,
@@ -367,6 +375,39 @@ async function main() {
     }
   }
   console.log('✅ Rooms seeded (6 rooms)');
+
+  // ─── Sample Service Catalogue (Development Seed Only) ─────────────────────
+  const sampleServices = [
+    { name: 'Laundry', category: 'LAUNDRY', unitPrice: 250, isTaxable: true },
+    { name: 'Minibar', category: 'MINIBAR', unitPrice: 180, isTaxable: true },
+    { name: 'Room service', category: 'FNB', unitPrice: 450, isTaxable: true },
+    { name: 'Airport pickup', category: 'MISC', unitPrice: 1200, isTaxable: true },
+  ];
+
+  for (const svc of sampleServices) {
+    const existing = await prisma.service.findFirst({
+      where: { hotelId: hotel.id, name: svc.name },
+    });
+    if (!existing) {
+      await prisma.service.create({
+        data: {
+          hotelId: hotel.id,
+          name: svc.name,
+          category: svc.category,
+          unitPrice: svc.unitPrice,
+          isTaxable: svc.isTaxable,
+          isActive: true,
+        },
+      });
+    }
+  }
+  console.log('✅ Sample service catalogue seeded (Laundry, Minibar, Room service, Airport pickup)');
+
+  // ─── Tax Rules (Provisional Defaults — Pending Accountant Confirmation) ────
+  await seedDefaultTaxRules(prisma, hotel);
+  console.log(
+    `✅ Default TaxRules seeded for ${hotel.city} (LODGING_TAX active only in Addis Ababa, VAT 15% active)`
+  );
 
   console.log('\n🎉 Seeding complete!');
   console.log('   Login: admin@grandhotel.com / Admin@1234');

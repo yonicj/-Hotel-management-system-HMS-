@@ -17,22 +17,34 @@ model Hotel {
   country     String
   phone       String
   email       String
-  timezone            String   @default("Africa/Addis_Ababa")
-  currency            String   @default("ETB")
-  taxInclusivePricing Boolean  @default(false) @map("tax_inclusive_pricing")
-  checkInTime         String   @default("14:00") @map("check_in_time")
-  checkOutTime        String   @default("12:00") @map("check_out_time")
-  pendingHoldHours    Int      @default(24) @map("pending_hold_hours")
-  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz
+  timezone                         String   @default("Africa/Addis_Ababa")
+  currency                         String   @default("ETB")
+  taxInclusivePricing                Boolean  @default(false) @map("tax_inclusive_pricing")
+  requireFiscalReceiptBeforeCheckout Boolean  @default(false) @map("require_fiscal_receipt_before_checkout")
+  cancellationFreeHours              Int      @default(24) @map("cancellation_free_hours")
+  cancellationFeeType                FeeType  @default(FIRST_NIGHT) @map("cancellation_fee_type")
+  cancellationFeeValue               Decimal  @default(100) @map("cancellation_fee_value") @db.Decimal(10, 2)
+  cancellationFeeTaxable             Boolean  @default(true) @map("cancellation_fee_taxable")
+  noShowFeeType                      FeeType  @default(FIRST_NIGHT) @map("no_show_fee_type")
+  noShowFeeValue                     Decimal  @default(100) @map("no_show_fee_value") @db.Decimal(10, 2)
+  noShowFeeTaxable                   Boolean  @default(true) @map("no_show_fee_taxable")
+  checkInTime                        String   @default("14:00") @map("check_in_time")
+  checkOutTime                     String   @default("12:00") @map("check_out_time")
+  pendingHoldHours                 Int      @default(24) @map("pending_hold_hours")
+  createdAt                        DateTime @default(now()) @map("created_at") @db.Timestamptz
 
-  floors       Floor[]
-  roomTypes    RoomType[]
-  rooms        Room[]
-  ratePlans    RatePlan[]
-  reservations Reservation[]
-  services     Service[]
-  users        User[]
-  nightAudits  NightAuditLog[]
+  floors          Floor[]
+  roomTypes       RoomType[]
+  rooms           Room[]
+  ratePlans       RatePlan[]
+  reservations    Reservation[]
+  services        Service[]
+  taxRules        TaxRule[]
+  invoices        Invoice[]
+  invoiceCounters InvoiceCounter[]
+  cashierShifts   CashierShift[]
+  users           User[]
+  nightAudits     NightAuditLog[]
 
   @@map("hotels")
 }
@@ -154,6 +166,7 @@ model Guest {
   createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz
 
   reservationGuests ReservationGuest[]
+  invoices          Invoice[]
 
   @@index([email])
   @@index([phone])
@@ -206,6 +219,7 @@ model Reservation {
   reservationGuests ReservationGuest[]
   folios            Folio[]
   serviceOrders     ServiceOrder[]
+  invoices          Invoice[]
 
   @@index([hotelId])
   @@index([roomId])
@@ -260,6 +274,7 @@ model Folio {
   payments      Payment[]
   refunds       Refund[]
   serviceOrders ServiceOrder[]
+  invoices      Invoice[]
 
   @@index([reservationId])
   @@map("folios")
@@ -276,11 +291,13 @@ model FolioCharge {
   id               String     @id @default(uuid())
   folioId          String     @map("folio_id")
   chargeType       ChargeType @map("charge_type")
+  taxCode          TaxCode?   @map("tax_code")
   description      String
   amount           Decimal    @db.Decimal(10, 2)
   quantity         Int        @default(1)
   unitPrice        Decimal    @map("unit_price") @db.Decimal(10, 2)
   businessDate     DateTime?  @map("business_date") @db.Date
+  taxable          Boolean    @default(true)
   reversesChargeId String?    @unique @map("reverses_charge_id")
   parentChargeId   String?    @map("parent_charge_id")
   postingKey       String?    @unique @map("posting_key")
@@ -293,6 +310,7 @@ model FolioCharge {
   reversedBy     FolioCharge?  @relation("ChargeReversal")
   parentCharge   FolioCharge?  @relation("ChargeTaxLines", fields: [parentChargeId], references: [id])
   childCharges   FolioCharge[] @relation("ChargeTaxLines")
+  serviceOrder   ServiceOrder?
 
   @@index([folioId])
   @@index([chargeType])
@@ -318,6 +336,7 @@ model Payment {
   id              String        @id @default(uuid())
   folioId         String        @map("folio_id")
   reservationId   String        @map("reservation_id")
+  cashierShiftId  String?       @map("cashier_shift_id")
   amount          Decimal       @db.Decimal(10, 2)
   method          PaymentMethod
   referenceNumber String?       @map("reference_number")
@@ -325,11 +344,14 @@ model Payment {
   processedBy     String        @map("processed_by")
   processedAt     DateTime      @default(now()) @map("processed_at") @db.Timestamptz
 
-  folio         Folio    @relation(fields: [folioId], references: [id])
-  processedUser User     @relation(fields: [processedBy], references: [id])
+  folio         Folio         @relation(fields: [folioId], references: [id])
+  cashierShift  CashierShift? @relation(fields: [cashierShiftId], references: [id])
+  processedUser User          @relation(fields: [processedBy], references: [id])
   refunds       Refund[]
 
   @@index([folioId])
+  @@index([cashierShiftId])
+  @@index([method, referenceNumber])
   @@map("payments")
 }
 
@@ -353,21 +375,26 @@ enum PaymentStatus {
 // ─── Refund ──────────────────────────────────────────────────────────────────
 
 model Refund {
-  id          String       @id @default(uuid())
-  paymentId   String       @map("payment_id")
-  folioId     String       @map("folio_id")
-  amount      Decimal      @db.Decimal(10, 2)
-  reason      String
-  status      RefundStatus @default(PENDING)
-  processedBy String       @map("processed_by")
-  processedAt DateTime     @default(now()) @map("processed_at") @db.Timestamptz
+  id              String        @id @default(uuid())
+  paymentId       String        @map("payment_id")
+  folioId         String        @map("folio_id")
+  cashierShiftId  String?       @map("cashier_shift_id")
+  amount          Decimal       @db.Decimal(10, 2)
+  method          PaymentMethod @default(CASH)
+  referenceNumber String?       @map("reference_number")
+  reason          String
+  status          RefundStatus  @default(PENDING)
+  processedBy     String        @map("processed_by")
+  processedAt     DateTime      @default(now()) @map("processed_at") @db.Timestamptz
 
-  payment       Payment @relation(fields: [paymentId], references: [id])
-  folio         Folio   @relation(fields: [folioId], references: [id])
-  processedUser User    @relation(fields: [processedBy], references: [id])
+  payment       Payment       @relation(fields: [paymentId], references: [id])
+  folio         Folio         @relation(fields: [folioId], references: [id])
+  cashierShift  CashierShift? @relation(fields: [cashierShiftId], references: [id])
+  processedUser User          @relation(fields: [processedBy], references: [id])
 
   @@index([paymentId])
   @@index([folioId])
+  @@index([cashierShiftId])
   @@index([processedBy])
   @@map("refunds")
 }
@@ -386,6 +413,7 @@ model Service {
   name      String
   category  String
   unitPrice Decimal  @map("unit_price") @db.Decimal(10, 2)
+  isTaxable Boolean  @default(true) @map("is_taxable")
   isActive  Boolean  @default(true) @map("is_active")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
 
@@ -404,18 +432,22 @@ model ServiceOrder {
   reservationId String             @map("reservation_id")
   folioId       String             @map("folio_id")
   serviceId     String             @map("service_id")
+  folioChargeId String?            @unique @map("folio_charge_id")
   quantity      Int                @default(1)
   unitPrice     Decimal            @map("unit_price") @db.Decimal(10, 2)
   totalAmount   Decimal            @map("total_amount") @db.Decimal(10, 2)
   status        ServiceOrderStatus @default(PENDING)
   notes         String?
+  cancelReason  String?            @map("cancel_reason")
+  cancelledAt   DateTime?          @map("cancelled_at") @db.Timestamptz
   orderedBy     String             @map("ordered_by")
   orderedAt     DateTime           @default(now()) @map("ordered_at") @db.Timestamptz
 
-  reservation   Reservation @relation(fields: [reservationId], references: [id])
-  folio         Folio       @relation(fields: [folioId], references: [id])
-  service       Service     @relation(fields: [serviceId], references: [id])
-  orderedByUser User        @relation(fields: [orderedBy], references: [id])
+  reservation   Reservation  @relation(fields: [reservationId], references: [id])
+  folio         Folio        @relation(fields: [folioId], references: [id])
+  service       Service      @relation(fields: [serviceId], references: [id])
+  folioCharge   FolioCharge? @relation(fields: [folioChargeId], references: [id])
+  orderedByUser User         @relation(fields: [orderedBy], references: [id])
 
   @@index([reservationId])
   @@index([folioId])
@@ -427,6 +459,7 @@ model ServiceOrder {
 enum ServiceOrderStatus {
   PENDING
   IN_PROGRESS
+  POSTED
   COMPLETED
   CANCELLED
 }
@@ -538,6 +571,8 @@ model User {
   resolvedMaintenance MaintenanceReport[] @relation("ResolvedMaintenance")
   auditLogs            AuditLog[]
   nightAudits          NightAuditLog[]
+  issuedInvoices       Invoice[]
+  cashierShifts        CashierShift[]
 
   @@index([hotelId])
   @@map("users")
@@ -632,4 +667,155 @@ enum NightAuditStatus {
   COMPLETED
   FAILED
   COMPLETED_WITH_ERRORS
+}
+
+// ─── Tax Rules ───────────────────────────────────────────────────────────────
+
+enum TaxCode {
+  LODGING_TAX
+  VAT
+  SERVICE_CHARGE
+  TOURISM_LEVY
+}
+
+enum TaxAppliesTo {
+  ROOM_ONLY
+  ALL_CHARGES
+}
+
+model TaxRule {
+  id                     String       @id @default(uuid())
+  hotelId                String       @map("hotel_id")
+  code                   TaxCode
+  name                   String
+  rate                   Decimal      @db.Decimal(6, 4)
+  appliesTo              TaxAppliesTo @map("applies_to")
+  baseIncludesPriorTaxes Boolean      @default(false) @map("base_includes_prior_taxes")
+  sortOrder              Int          @default(0) @map("sort_order")
+  isActive               Boolean      @default(true) @map("is_active")
+  effectiveFrom          DateTime?    @map("effective_from") @db.Date
+  effectiveTo            DateTime?    @map("effective_to") @db.Date
+  createdAt              DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt              DateTime     @updatedAt @map("updated_at") @db.Timestamptz
+
+  hotel Hotel @relation(fields: [hotelId], references: [id])
+
+  @@index([hotelId, isActive, sortOrder])
+  @@index([hotelId, code])
+  @@map("tax_rules")
+}
+
+// ─── Invoices & Credit Notes ─────────────────────────────────────────────────
+
+enum InvoiceType {
+  INVOICE
+  CREDIT_NOTE
+}
+
+model Invoice {
+  id                  String      @id @default(uuid())
+  hotelId             String      @map("hotel_id")
+  folioId             String      @map("folio_id")
+  reservationId       String      @map("reservation_id")
+  guestId             String      @map("guest_id")
+  invoiceNumber       String      @unique @map("invoice_number")
+  type                InvoiceType
+  relatedInvoiceId    String?     @map("related_invoice_id")
+  reason              String?
+  currency            String      @default("ETB")
+  subtotal            Decimal     @db.Decimal(12, 2)
+  lodgingTaxAmount    Decimal     @default(0) @map("lodging_tax_amount") @db.Decimal(12, 2)
+  vatAmount           Decimal     @default(0) @map("vat_amount") @db.Decimal(12, 2)
+  otherTaxAmount      Decimal     @default(0) @map("other_tax_amount") @db.Decimal(12, 2)
+  totalAmount         Decimal     @map("total_amount") @db.Decimal(12, 2)
+  buyerName           String      @map("buyer_name")
+  buyerTin            String?     @map("buyer_tin")
+  fiscalReceiptNumber String?     @map("fiscal_receipt_number")
+  fiscalMachineId     String?     @map("fiscal_machine_id")
+  eInvoiceIrn         String?     @map("e_invoice_irn")
+  issuedBy            String      @map("issued_by")
+  issuedAt            DateTime    @default(now()) @map("issued_at") @db.Timestamptz
+
+  hotel          Hotel         @relation(fields: [hotelId], references: [id])
+  folio          Folio         @relation(fields: [folioId], references: [id])
+  reservation    Reservation   @relation(fields: [reservationId], references: [id])
+  guest          Guest         @relation(fields: [guestId], references: [id])
+  issuedByUser   User          @relation(fields: [issuedBy], references: [id])
+  relatedInvoice Invoice?      @relation("InvoiceCreditNotes", fields: [relatedInvoiceId], references: [id])
+  creditNotes    Invoice[]     @relation("InvoiceCreditNotes")
+  lines          InvoiceLine[]
+
+  @@index([hotelId, issuedAt])
+  @@index([folioId])
+  @@index([guestId])
+  @@index([relatedInvoiceId])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id             String    @id @default(uuid())
+  invoiceId      String    @map("invoice_id")
+  sourceChargeId String?   @map("source_charge_id")
+  creditedLineId String?   @map("credited_line_id")
+  description    String
+  quantity       Int       @default(1)
+  unitPrice      Decimal   @map("unit_price") @db.Decimal(10, 2)
+  netAmount      Decimal   @map("net_amount") @db.Decimal(12, 2)
+  taxCode        String?   @map("tax_code")
+  taxAmount      Decimal   @default(0) @map("tax_amount") @db.Decimal(12, 2)
+  businessDate   DateTime? @map("business_date") @db.Date
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@index([invoiceId])
+  @@index([creditedLineId])
+  @@map("invoice_lines")
+}
+
+model InvoiceCounter {
+  id         String @id @default(uuid())
+  hotelId    String @map("hotel_id")
+  series     String
+  year       Int
+  lastNumber Int    @default(0) @map("last_number")
+
+  hotel Hotel @relation(fields: [hotelId], references: [id])
+
+  @@unique([hotelId, series, year])
+  @@map("invoice_counters")
+}
+
+// ─── Cashier Shifts & Fee Policies ───────────────────────────────────────────
+
+enum FeeType {
+  FIRST_NIGHT
+  PERCENT
+}
+
+enum CashierShiftStatus {
+  OPEN
+  CLOSED
+}
+
+model CashierShift {
+  id           String             @id @default(uuid())
+  hotelId      String             @map("hotel_id")
+  userId       String             @map("user_id")
+  openedAt     DateTime           @default(now()) @map("opened_at") @db.Timestamptz
+  closedAt     DateTime?          @map("closed_at") @db.Timestamptz
+  openingFloat Decimal            @map("opening_float") @db.Decimal(12, 2)
+  expectedCash Decimal?           @map("expected_cash") @db.Decimal(12, 2)
+  actualCash   Decimal?           @map("actual_cash") @db.Decimal(12, 2)
+  variance     Decimal?           @db.Decimal(12, 2)
+  status       CashierShiftStatus @default(OPEN)
+  notes        String?
+
+  hotel    Hotel     @relation(fields: [hotelId], references: [id])
+  user     User      @relation(fields: [userId], references: [id])
+  payments Payment[]
+  refunds  Refund[]
+
+  @@index([hotelId, userId, status])
+  @@index([hotelId, openedAt])
+  @@map("cashier_shifts")
 }

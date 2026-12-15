@@ -41,6 +41,11 @@ describe('Billing & Revenue Money Flow Integration Tests', () => {
       loginAs(ROLES.HOTEL_MANAGER, { email: mgrUser.email, password: mgrUser.plainPassword }),
     ]);
 
+    await request(app)
+      .post('/api/cashier-shifts/open')
+      .set('Authorization', `Bearer ${receptionistToken}`)
+      .send({ openingFloat: 0 });
+
     const room = await createRoom({ hotelId, roomNumber: 'MF-101', status: 'AVAILABLE' });
     roomTypeId = room.roomTypeId;
     floorId = room.floorId;
@@ -259,10 +264,12 @@ describe('Billing & Revenue Money Flow Integration Tests', () => {
     // Record refund of 2000 ETB -> balance = 2000 - 4000 + 2000 = 0
     const refundRes = await request(app)
       .post(`/api/billing/${folioId}/refunds`)
-      .set('Authorization', `Bearer ${receptionistToken}`)
+      .set('Authorization', `Bearer ${managerToken}`)
       .send({
         paymentId: depositPaymentId,
         amount: 2000,
+        method: 'BANK_TRANSFER',
+        referenceNumber: 'CBE-REF-2000',
         reason: 'Early departure refund for 2 unused nights',
       });
     expect(refundRes.status).toBe(201);

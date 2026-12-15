@@ -25,6 +25,8 @@ import {
   Menu,
   X,
   Bell,
+  KeyRound,
+  ShoppingBag,
 } from 'lucide-react';
 
 interface NavItem {
@@ -75,6 +77,12 @@ const NAV_GROUPS: { groupName?: string; items: NavItem[] }[] = [
         href: '/rooms',
         icon: BedDouble,
         perms: 'rooms:read',
+      },
+      {
+        label: 'Services',
+        href: '/services',
+        icon: ShoppingBag,
+        perms: 'services:read',
       },
       {
         label: 'Housekeeping',
@@ -138,7 +146,7 @@ const NAV_GROUPS: { groupName?: string; items: NavItem[] }[] = [
         label: 'Settings',
         href: '/settings',
         icon: Settings,
-        perms: ['users:read', 'roles:read'],
+        perms: ['hotels:update', 'users:read', 'roles:read'],
       },
     ],
   },
@@ -192,6 +200,10 @@ export default function DashboardLayout({
 
         if (isMounted && freshUser) {
           setAuth(freshUser, activeToken);
+          if (freshUser.mustChangePassword) {
+            router.replace('/change-password');
+            return;
+          }
           setIsChecked(true);
         }
       } catch (err: any) {
@@ -271,7 +283,7 @@ export default function DashboardLayout({
 
       {/* ─── Role-Aware Sidebar ────────────────────────────────────────────── */}
       <aside
-        className={`fixed top-0 bottom-0 left-0 z-50 w-64 bg-slate-900 text-slate-300 flex flex-col border-r border-slate-800 transition-transform duration-200 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        className={`print:hidden fixed top-0 bottom-0 left-0 z-50 w-64 bg-slate-900 text-slate-300 flex flex-col border-r border-slate-800 transition-transform duration-200 lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
       >
         {/* Brand Header */}
@@ -308,7 +320,8 @@ export default function DashboardLayout({
                 )}
                 {accessibleItems.map((item) => {
                   const Icon = item.icon;
-                  const isActive = pathname === item.href;
+                  const isActive =
+                    pathname === item.href || pathname.startsWith(`${item.href}/`);
 
                   return (
                     <a
@@ -345,21 +358,32 @@ export default function DashboardLayout({
               <div className="text-[10px] text-emerald-400 font-medium truncate">{roleName}</div>
             </div>
           </div>
-          <button
-            onClick={handleLogout}
-            disabled={isLoggingOut}
-            className="w-full py-2 px-3 rounded-lg border border-slate-700 hover:border-rose-500/50 hover:bg-rose-500/10 text-slate-300 hover:text-rose-400 text-xs font-medium transition flex items-center justify-center gap-2"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>{isLoggingOut ? 'Signing out...' : 'Sign Out'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => router.push('/change-password')}
+              className="flex-1 py-2 px-3 rounded-lg border border-slate-700 hover:border-slate-500 hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-medium transition flex items-center justify-center gap-1.5"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Password</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={isLoggingOut}
+              className="flex-1 py-2 px-3 rounded-lg border border-slate-700 hover:border-rose-500/50 hover:bg-rose-500/10 text-slate-300 hover:text-rose-400 text-xs font-medium transition flex items-center justify-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{isLoggingOut ? 'Signing out...' : 'Sign Out'}</span>
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* ─── Main Content Area ────────────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
+      <div className="flex-1 flex flex-col min-w-0 lg:pl-64 print:pl-0">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shadow-sm">
+        <header className="print:hidden sticky top-0 z-30 h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shadow-sm">
           {/* Left: Mobile Toggle & Hotel Indicator */}
           <div className="flex items-center gap-4">
             <button
@@ -400,7 +424,7 @@ export default function DashboardLayout({
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 p-6 md:p-8 overflow-auto">{children}</main>
+        <main className="flex-1 p-6 md:p-8 overflow-auto print:p-0 print:overflow-visible">{children}</main>
       </div>
     </div>
   );

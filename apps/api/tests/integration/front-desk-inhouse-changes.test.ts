@@ -167,6 +167,11 @@ describe('Phase 5.5: In-House Changes (Extend, Shorten, Move, Undo Check-In)', (
       email: 'other-mgr-inhouse@test.com',
     });
 
+    await request(app)
+      .post('/api/cashier-shifts/open')
+      .set('Authorization', `Bearer ${receptionistToken}`)
+      .send({ openingFloat: 0 });
+
     httpServer = http.createServer(app);
     initSocket(httpServer);
     await new Promise<void>((resolve) => {

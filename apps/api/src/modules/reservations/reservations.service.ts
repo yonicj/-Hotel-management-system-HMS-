@@ -20,6 +20,11 @@ import {
   sellableRoomFilter,
 } from '../../shared/utils/availability';
 import { computeRate } from '../rate-plans/rate-plans.service';
+import {
+  computeReservationDepositPaid,
+  isLateCancellationAt,
+  settleReservationFeeInTx,
+} from '../billing/fee-settlement';
 import { emitRoomStatusChanged, emitRoomStatusUpdated } from '../../shared/events/room-status.events';
 import { computeRoomEffectiveStatus } from '../../shared/utils/effective-status';
 import { CreateReservationInput, UpdateReservationInput } from './reservations.schema';
@@ -181,6 +186,12 @@ export async function getReservations(
         room: true,
         roomType: true,
         reservationGuests: { include: { guest: true }, where: { isPrimary: true } },
+        folios: {
+          include: {
+            payments: { select: { amount: true, status: true } },
+            refunds: { select: { amount: true, status: true } },
+          },
+        },
       },
       skip,
       take: limit,
@@ -189,7 +200,13 @@ export async function getReservations(
     prisma.reservation.count({ where }),
   ]);
 
-  return { reservations, pagination: buildPaginationMeta(page, limit, total) };
+  return {
+    reservations: reservations.map((r) => ({
+      ...r,
+      depositPaid: computeReservationDepositPaid(r.folios),
+    })),
+    pagination: buildPaginationMeta(page, limit, total),
+  };
 }
 
 export async function getExpiredHolds(
@@ -214,6 +231,12 @@ export async function getExpiredHolds(
         room: true,
         roomType: true,
         reservationGuests: { include: { guest: true }, where: { isPrimary: true } },
+        folios: {
+          include: {
+            payments: { select: { amount: true, status: true } },
+            refunds: { select: { amount: true, status: true } },
+          },
+        },
       },
       skip,
       take: limit,
@@ -222,7 +245,13 @@ export async function getExpiredHolds(
     prisma.reservation.count({ where }),
   ]);
 
-  return { reservations, pagination: buildPaginationMeta(page, limit, total) };
+  return {
+    reservations: reservations.map((r) => ({
+      ...r,
+      depositPaid: computeReservationDepositPaid(r.folios),
+    })),
+    pagination: buildPaginationMeta(page, limit, total),
+  };
 }
 
 export async function getReservationById(id: string, hotelId?: string) {
@@ -233,11 +262,19 @@ export async function getReservationById(id: string, hotelId?: string) {
       roomType: true,
       ratePlan: true,
       reservationGuests: { include: { guest: true } },
-      folios: true,
+      folios: {
+        include: {
+          payments: { select: { amount: true, status: true } },
+          refunds: { select: { amount: true, status: true } },
+        },
+      },
     },
   });
   if (!r) throw new AppError('Reservation not found', 404, ErrorCode.NOT_FOUND);
-  return r;
+  return {
+    ...r,
+    depositPaid: computeReservationDepositPaid(r.folios),
+  };
 }
 
 export async function createReservation(
@@ -729,9 +766,21 @@ export async function cancelReservation(
     throw new AppError('Cancellation reason is required', 400, ErrorCode.VALIDATION_ERROR);
   }
 
-  const updated = await prisma.$transaction(async (tx) => {
+  const { updated, settlement } = await prisma.$transaction(async (tx) => {
     const r = await tx.reservation.findFirst({
       where: { id, hotelId },
+      include: {
+        hotel: {
+          select: {
+            timezone: true,
+            checkInTime: true,
+            cancellationFreeHours: true,
+            cancellationFeeType: true,
+            cancellationFeeValue: true,
+            cancellationFeeTaxable: true,
+          },
+        },
+      },
     });
     if (!r) throw new AppError('Reservation not found', 404, ErrorCode.NOT_FOUND);
 
@@ -759,7 +808,30 @@ export async function cancelReservation(
       },
     });
 
+    const lateCancellation =
+      trimmedReason !== 'HOLD_EXPIRED' &&
+      isLateCancellationAt({
+        cancelledAt,
+        checkInDate: r.checkInDate,
+        timezone: r.hotel?.timezone || 'Africa/Addis_Ababa',
+        checkInTime: r.hotel?.checkInTime || '14:00',
+        cancellationFreeHours: r.hotel?.cancellationFreeHours ?? 24,
+      });
+
+    const settlement = await settleReservationFeeInTx(tx, {
+      reservation: r,
+      chargeType: 'CANCELLATION_FEE',
+      description: `Late cancellation fee - ${r.confirmationNumber}`,
+      feeType: r.hotel?.cancellationFeeType || 'FIRST_NIGHT',
+      feeValue: r.hotel?.cancellationFeeValue ?? 100,
+      feeTaxable: r.hotel?.cancellationFeeTaxable ?? true,
+      applyFee: lateCancellation,
+      userId: resolvedUserId,
+      timezone: r.hotel?.timezone || 'Africa/Addis_Ababa',
+    });
+
     await recordAuditLog({
+      hotelId,
       userId: resolvedUserId,
       action: AUDIT_ACTIONS.RESERVATION_CANCELLED,
       entityType: 'Reservation',
@@ -767,15 +839,23 @@ export async function cancelReservation(
       changes: {
         before: { status: r.status },
         after: { status: 'CANCELLED', cancelledAt, cancelReason: trimmedReason },
+        lateCancellation,
+        cancellationFeeTotalWithTax: settlement.feeTotalWithTax,
+        resultingFolioBalance: settlement.balance,
+        resultingFolioStatus: settlement.folioStatus,
       },
       tx,
     });
 
-    return updated;
+    return { updated, settlement };
   });
 
   await emitRoomEffectiveStatusUpdate(updated.roomId, hotelId, userId, id);
-  return updated;
+  const full = await getReservationById(updated.id, hotelId);
+  return {
+    ...full,
+    settlement,
+  };
 }
 
 export async function assignRoom(

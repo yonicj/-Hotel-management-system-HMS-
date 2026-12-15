@@ -20,6 +20,7 @@
 | **Roles & RBAC** | **6 Canonical SRS Roles**<br>1. Super Admin<br>2. Hotel Manager<br>3. Receptionist<br>4. Housekeeper<br>5. Accountant<br>6. General Staff | Matches standard hotel organizational hierarchy and operational security boundaries. | • Update `Role` seed data and permission matrix.<br>• Standardize role identifiers in authorization middleware and JWT payloads. |
 | **Currency & Arithmetic** | **Decimal Arithmetic (ETB Default)** | Financial records must prevent IEEE-754 floating-point errors. Default base currency is Ethiopian Birr (ETB). | • Store all monetary amounts as `@db.Decimal(10, 2)` or `@db.Decimal(12, 2)`.<br>• Use precision decimal arithmetic in services.<br>• Standardize currency formatting to ETB. |
 | **Time & Timezones** | **TIMESTAMPTZ & `Africa/Addis_Ababa`** | Audit runs, financial closeout, and reporting must operate on local Ethiopian time, not UTC. | • Use PostgreSQL `TIMESTAMPTZ` for all timestamp columns.<br>• Force night audit and daily business closeout to evaluate in timezone `Africa/Addis_Ababa`. |
+| **Tax Engine Semantics** | **Pending Confirmation: Configurable `TaxRule` Chain (`ROUND_HALF_UP`)** | Supports municipal Lodging Tax (Addis Ababa), 15% VAT, optional Service Charge, and Tourism Levy across exclusive & inclusive pricing. **Needs pilot hotel accountant's confirmation.** | • Store hotel rules in `tax_rules` (`Decimal(6, 4)` rates, `sortOrder`, `effectiveFrom`/`effectiveTo`).<br>• Round half-up to 2dp per tax line & per charge.<br>• Post child `TAX` `folio_charges` atomically; reversals cascade to child tax lines. |
 
 ---
 
@@ -118,4 +119,44 @@
   - All temporal database fields must use PostgreSQL `TIMESTAMPTZ` (`timestamp with time zone`).
 - **Night Audit Timezone:**
   - The night audit routine, daily rollover, and business-date transitions must evaluate in the `Africa/Addis_Ababa` timezone (EAT, UTC+3).
+
+### 2.10. Tax Engine Semantics *(PROVISIONAL — NEEDS PILOT HOTEL ACCOUNTANT CONFIRMATION)*
+> **Confirmation Status:** **NEEDS PILOT HOTEL ACCOUNTANT CONFIRMATION.**  
+> Before production cutover, the pilot hotel's chief accountant must formally verify active tax codes, municipal applicability, tax-on-tax cascading (`baseIncludesPriorTaxes`), service charge policy, and tax-inclusive vs. tax-exclusive rate card configuration.
+
+- **Rule Evaluation Order & Scope (`tax_rules`):**
+  - Rules are evaluated per taxable charge in ascending `sortOrder`, filtered by `isActive = true` and inclusive `effectiveFrom` / `effectiveTo` bounds against the charge's hotel-local `businessDate`.
+  - A rule applies only if the charge has `taxable = true` (services use `Service.isTaxable`, manual charges default `taxable = true`, room nights are `taxable = true`) and matches `appliesTo`:
+    - `ROOM_ONLY`: applies only to `ROOM_RATE` charges.
+    - `ALL_CHARGES`: applies to all taxable non-tax charges (`ROOM_RATE`, `FNB`, `MINIBAR`, `LAUNDRY`, `SERVICE_CHARGE`, `MISC`, `CANCELLATION_FEE`, `NO_SHOW_FEE`).
+  - When `baseIncludesPriorTaxes = false`, the rule's base is the charge's net amount. When `baseIncludesPriorTaxes = true`, the base is the net amount plus the sum of tax lines already computed earlier in the same pass.
+- **Seeded Default Tax Rules (Pending Accountant Sign-Off):**
+  1. `LODGING_TAX`: **5.00% (`0.0500`)**, `ROOM_ONLY`, `baseIncludesPriorTaxes = false`, `sortOrder = 1`, seeded **`isActive = true` ONLY when `hotel.city` is `Addis Ababa`** (case-insensitive); otherwise seeded `isActive = false`.
+  2. `VAT`: **15.00% (`0.1500`)**, `ALL_CHARGES`, `baseIncludesPriorTaxes = false`, `sortOrder = 2`, seeded `isActive = true`.
+  3. `SERVICE_CHARGE`: **0.00% (`0.0000`)**, `ALL_CHARGES`, `baseIncludesPriorTaxes = false`, `sortOrder = 3`, seeded `isActive = false`.
+  4. `TOURISM_LEVY`: **0.00% (`0.0000`)**, `ROOM_ONLY`, `baseIncludesPriorTaxes = false`, `sortOrder = 4`, seeded `isActive = false`.
+- **Rounding Rule:**
+  - Every tax line and every net charge is rounded using `ROUND_HALF_UP` to **2 decimal places** per tax line and per charge — **never per invoice**.
+  - Example: 3 room nights at `1,333.33 ETB` compute `66.67` lodging tax (`200.01` total) and `200.00` VAT (`600.00` total) per night rather than summing first and rounding on the aggregate.
+- **Tax-Inclusive Pricing (`hotel.taxInclusivePricing = true`):**
+  - The entered price/rate represents the **gross** amount owed by the guest.
+  - Using `Decimal` arithmetic and the active applicable rule chain (computing the cumulative effective tax multiplier; `1.20` for 5% Lodging + 15% VAT on rooms, `1.15` for 15% VAT on services), the engine solves for `net` such that `net + sum(taxLines) === gross` exactly to 2 decimals.
+  - On the folio ledger, the parent `FolioCharge` records `net` and the child `TAX` lines record each tax component, ensuring the folio balance equals `gross`.
+- **Immutable Ledger Posting & Rule Changes:**
+  - Whenever a taxable charge is posted (room night, service order, or manual charge), all resulting child tax lines (`chargeType = 'TAX'`, `parentChargeId = parentCharge.id`, description containing the rule `name` and `rate`) are written in the same database transaction.
+  - Reversing a charge via `POST /api/billing/:folioId/charges/:chargeId/reverse` automatically reverses all linked child `TAX` lines in the same transaction.
+  - Updating, adding, or deactivating a `TaxRule` affects **only future charges**; existing ledger rows remain immutable.
+
+### 2.11. Invoice Numbering Year & Fiscal Receipt Policy *(NEEDS PILOT HOTEL ACCOUNTANT CONFIRMATION)*
+> **Confirmation Status:** **NEEDS PILOT HOTEL ACCOUNTANT CONFIRMATION.**  
+> Before production cutover, ask the pilot hotel's chief accountant:
+> 1. **Gregorian Calendar Year vs. Ethiopian Fiscal Year (Hamle 1 – Sene 30):** Currently, gap-free invoice and credit-note numbers (`INV-2026-000001`, `CN-2026-000001`) key `invoice_counters` by the **Gregorian calendar year** in the hotel's local timezone. Confirm whether Ethiopian tax reporting requires resetting counters on the **Ethiopian fiscal year** (e.g., EFY 2018/2019 starting Hamle 1 / July 8) instead of January 1.
+> 2. **Fiscal Machine Receipt Gate:** `hotel.requireFiscalReceiptBeforeCheckout` defaults to `false`. Confirm whether check-out should stay unblocked or require a `ManualFiscalProvider` receipt number (`fiscalReceiptNumber`) before completing guest check-out.
+
+### 2.12. Foreign-Currency Payments *(DEFERRED — NEEDS PILOT HOTEL CONFIRMATION)*
+> **Confirmation Status:** **DEFERRED — BUILD ONLY IF CONFIRMED BY PILOT HOTEL.**  
+> Currently, all payments, refunds, folios, and invoices operate strictly in `ETB`. Storing `currency`, `originalAmount`, and `exchangeRate` on `Payment` rows (while keeping folio balances and invoices in `ETB`) has **not** been built and will only be added if the pilot hotel confirms that front-desk staff accept direct cash/card payments in foreign currencies.
+
+
+
 

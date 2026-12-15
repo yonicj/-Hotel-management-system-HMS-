@@ -423,29 +423,40 @@ describe('Phase 2 Integration Test Matrix: Authentication, Token Revocation & 6x
   });
 
   // ═════════════════════════════════════════════════════════════════════════════
-  // PART 3: Financial Immutability & Revoked Accountant Delete Rights
+  // PART 3: Financial Immutability & billing:reverse Role Enforcement
   // ═════════════════════════════════════════════════════════════════════════════
-  describe('Part 3: Financial Immutability & Revoked Accountant Delete Rights', () => {
-    it('Accountant is strictly blocked from deleting financial records (returns 403 FORBIDDEN)', async () => {
-      const accountantToken = tokens[ROLES.ACCOUNTANT];
-      const res = await request(app)
-        .delete(`/api/billing/${testFolioId}/charges/dummy-charge-id`)
-        .set('Authorization', `Bearer ${accountantToken}`);
-
-      expect(res.status).toBe(403);
-      expect(res.body.error).toBeDefined();
-      expect(res.body.error.code).toBe(ErrorCode.FORBIDDEN);
-      expect(res.body.error.message).toContain('billing:delete');
-    });
-
-    it('Other non-admin roles (Receptionist, Housekeeper, Staff) are also blocked from financial deletion', async () => {
-      for (const role of [ROLES.RECEPTIONIST, ROLES.HOUSEKEEPER, ROLES.GENERAL_STAFF]) {
+  describe('Part 3: Financial Immutability & billing:reverse Role Enforcement', () => {
+    it('DELETE /api/billing/:folioId/charges/:chargeId route is removed completely (returns 404)', async () => {
+      for (const role of SRS_ROLES) {
         const res = await request(app)
           .delete(`/api/billing/${testFolioId}/charges/dummy-charge-id`)
           .set('Authorization', `Bearer ${tokens[role]}`);
 
+        expect(res.status).toBe(404);
+      }
+    });
+
+    it('Receptionist, Housekeeper, and General Staff are blocked from reversing charges (403 FORBIDDEN)', async () => {
+      for (const role of [ROLES.RECEPTIONIST, ROLES.HOUSEKEEPER, ROLES.GENERAL_STAFF]) {
+        const res = await request(app)
+          .post(`/api/billing/${testFolioId}/charges/dummy-charge-id/reverse`)
+          .set('Authorization', `Bearer ${tokens[role]}`)
+          .send({ reason: 'Unauthorized reversal attempt' });
+
         expect(res.status).toBe(403);
         expect(res.body.error.code).toBe(ErrorCode.FORBIDDEN);
+        expect(res.body.error.message).toContain('billing:reverse');
+      }
+    });
+
+    it('Super Admin, Hotel Manager, and Accountant are authorized for billing:reverse', async () => {
+      for (const role of [ROLES.SUPER_ADMIN, ROLES.HOTEL_MANAGER, ROLES.ACCOUNTANT]) {
+        const res = await request(app)
+          .post(`/api/billing/${testFolioId}/charges/00000000-0000-0000-0000-000000000000/reverse`)
+          .set('Authorization', `Bearer ${tokens[role]}`)
+          .send({ reason: 'RBAC check' });
+
+        expect(res.status).toBe(404);
       }
     });
   });

@@ -72,6 +72,7 @@ export interface ApiClientConfig {
   getRefreshToken?: () => string | null | undefined;
   onTokensRefreshed?: (tokens: { accessToken: string; refreshToken?: string }) => void;
   onAuthFailure?: () => void;
+  onPasswordChangeRequired?: () => void;
   withCredentials?: boolean;
 }
 
@@ -121,6 +122,12 @@ export function createApiClient(config: ApiClientConfig): AxiosInstance {
         | (InternalAxiosRequestConfig & { _retry?: boolean })
         | undefined;
       const status = error.response?.status;
+      const errCode = (error.response?.data as any)?.error?.code;
+
+      if (status === 403 && errCode === ErrorCode.PASSWORD_CHANGE_REQUIRED) {
+        config.onPasswordChangeRequired?.();
+        return Promise.reject(parseApiError(error));
+      }
 
       if (status === 401 && originalRequest) {
         const url = originalRequest.url || '';

@@ -23,8 +23,10 @@ import type {
   FolioDetail,
   PaymentMethod,
   RoomItem,
+  ServiceItem,
 } from '@ehms/api-client';
 import { api, isApiClientError } from '@/lib/api-client';
+import { groupFolioCharges } from '@/features/billing/utils';
 import { useAuthStore } from '@/stores/auth.store';
 import type {
   RoomDrawerSelection,
@@ -92,6 +94,16 @@ export const RoomStayDrawer: React.FC<RoomStayDrawerProps> = ({
   const [chargeDescription, setChargeDescription] = useState('');
   const [chargeQty, setChargeQty] = useState(1);
   const [chargeUnitPrice, setChargeUnitPrice] = useState('');
+
+  // Service-order picker form
+  const [selectedServiceId, setSelectedServiceId] = useState('');
+  const [serviceQty, setServiceQty] = useState(1);
+  const [serviceNotes, setServiceNotes] = useState('');
+  const [lastServiceOrderSummary, setLastServiceOrderSummary] = useState<{
+    description: string;
+    chargeAmount: number | string;
+    taxLines: Array<{ id: string; description: string; amount: number | string }>;
+  } | null>(null);
 
   // Take payment form
   const [paymentFolioId, setPaymentFolioId] = useState('');
@@ -171,6 +183,17 @@ export const RoomStayDrawer: React.FC<RoomStayDrawerProps> = ({
   const stayCheckInStr = (reservation?.checkInDate || '').slice(0, 10);
   const stayRoomId = reservation?.roomId || rackRoom?.id || selection?.roomId || '';
 
+  const { data: activeServices = [], isLoading: isLoadingServices } = useQuery<ServiceItem[]>({
+    queryKey: ['services', 'active'],
+    queryFn: () => api.services.list({ isActive: true }),
+    enabled: Boolean(isOpen && activeTab === 'folio'),
+  });
+
+  const selectedService = useMemo(
+    () => activeServices.find((s) => s.id === selectedServiceId) ?? null,
+    [activeServices, selectedServiceId]
+  );
+
   const { data: moveCandidateRooms = [], isLoading: isLoadingMoveRooms } = useQuery<RoomItem[]>({
     queryKey: ['front-desk', 'move-candidates', hotelToday, stayCheckOutStr],
     queryFn: () =>
@@ -223,6 +246,43 @@ export const RoomStayDrawer: React.FC<RoomStayDrawerProps> = ({
   };
 
   // Mutations
+  const addServiceOrderMutation = useMutation({
+    mutationFn: () =>
+      api.serviceOrders.create({
+        reservationId: activeReservationId!,
+        serviceId: selectedServiceId,
+        quantity: serviceQty,
+        ...(serviceNotes.trim() ? { notes: serviceNotes.trim() } : {}),
+      }),
+    onSuccess: async (result: any) => {
+      const chargeDesc = result?.folioCharge?.description || selectedService?.name || 'Service order';
+      const chargeAmt = result?.folioCharge?.amount ?? result?.totalAmount ?? 0;
+      const taxLines = Array.isArray(result?.taxCharges) ? result.taxCharges : [];
+
+      setLastServiceOrderSummary({
+        description: chargeDesc,
+        chargeAmount: chargeAmt,
+        taxLines,
+      });
+      setSelectedServiceId('');
+      setServiceQty(1);
+      setServiceNotes('');
+      setDrawerError(null);
+      toast.success(
+        `Posted ${chargeDesc} (${formatETB(chargeAmt)}${
+          taxLines.length > 0 ? ` + ${taxLines.length} tax line${taxLines.length > 1 ? 's' : ''}` : ''
+        }).`,
+        'Service Order Posted'
+      );
+      await refreshStayAndBoard();
+    },
+    onError: (err) => {
+      const formatted = formatFrontDeskError(err, 'Failed to post service order');
+      setDrawerError(formatted);
+      toast.error(formatted.message, formatted.title);
+    },
+  });
+
   const addChargeMutation = useMutation({
     mutationFn: () =>
       api.billing.addCharge(chargeFolioId, {
@@ -653,16 +713,9 @@ export const RoomStayDrawer: React.FC<RoomStayDrawerProps> = ({
               })}
             </div>
 
-            {/* Tab 1: Folio Lines, Post Charge, Take Payment */}
+            {/* Tab 1: Folio Lines, Post Charge, Take Payment, Service Order Picker */}
             {activeTab === 'folio' && (
               <div className="space-y-5">
-                <div className="flex items-center justify-between text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-                  <span>All charges and payments post immediately in ETB.</span>
-                  <span className="font-medium text-slate-600">
-                    Service-order picker coming in Phase 6.7
-                  </span>
-                </div>
-
                 {/* Folios & Ledger Lines */}
                 {isLoadingFolios ? (
                   <div className="space-y-3 animate-pulse">
@@ -715,30 +768,40 @@ export const RoomStayDrawer: React.FC<RoomStayDrawerProps> = ({
                           </div>
                         ) : (
                           <div className="divide-y divide-slate-100 text-xs">
-                            {folio.charges.map((ch) => (
-                              <div
-                                key={ch.id}
-                                className="px-4 py-2.5 flex items-center justify-between gap-3"
-                              >
-                                <div>
-                                  <span className="font-semibold text-slate-800">
-                                    {ch.description}
-                                  </span>
-                                  <div className="text-[11px] text-slate-500">
-                                    {ch.chargeType} · Qty {ch.quantity} × {formatETB(ch.unitPrice)}
-                                    {ch.businessDate
-                                      ? ` · ${formatDisplayDate(ch.businessDate)}`
-                                      : ''}
+                            {groupFolioCharges(folio.charges).map(({ charge: ch, childTaxes }) => (
+                              <React.Fragment key={ch.id}>
+                                <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                                  <div>
+                                    <span className="font-semibold text-slate-800">
+                                      {ch.description}
+                                    </span>
+                                    <div className="text-[11px] text-slate-500">
+                                      {ch.chargeType} · Qty {ch.quantity} × {formatETB(ch.unitPrice)}
+                                      {ch.businessDate
+                                        ? ` · ${formatDisplayDate(ch.businessDate)}`
+                                        : ''}
+                                    </div>
                                   </div>
+                                  <span
+                                    className={`font-semibold whitespace-nowrap ${
+                                      Number(ch.amount) < 0 ? 'text-emerald-700' : 'text-slate-900'
+                                    }`}
+                                  >
+                                    {formatETB(ch.amount)}
+                                  </span>
                                 </div>
-                                <span
-                                  className={`font-semibold whitespace-nowrap ${
-                                    Number(ch.amount) < 0 ? 'text-emerald-700' : 'text-slate-900'
-                                  }`}
-                                >
-                                  {formatETB(ch.amount)}
-                                </span>
-                              </div>
+                                {childTaxes.map((tax) => (
+                                  <div
+                                    key={tax.id}
+                                    className="pl-8 pr-4 py-1.5 flex items-center justify-between gap-3 bg-slate-50/70 text-[11px] text-slate-600"
+                                  >
+                                    <span>↳ {tax.description}</span>
+                                    <span className="font-medium whitespace-nowrap">
+                                      {formatETB(tax.amount)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </React.Fragment>
                             ))}
                             {folio.payments.map((pay) => (
                               <div
@@ -936,6 +999,98 @@ export const RoomStayDrawer: React.FC<RoomStayDrawerProps> = ({
                       </div>
                     </form>
                   </div>
+                )}
+
+                {openFolios.length > 0 && reservation?.status === 'CHECKED_IN' && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      addServiceOrderMutation.mutate();
+                    }}
+                    className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-900">
+                        <Sparkles className="w-4 h-4 text-emerald-600" />
+                        Order Catalogue Service
+                      </div>
+                      {selectedService && (
+                        <span className="text-xs font-semibold text-emerald-800 tabular-nums">
+                          Subtotal: {formatETB(Number(selectedService.unitPrice) * serviceQty)}
+                          {selectedService.isTaxable ? ' + taxes' : ' (tax-exempt)'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <select
+                        aria-label="Select catalogue service"
+                        value={selectedServiceId}
+                        onChange={(e) => setSelectedServiceId(e.target.value)}
+                        disabled={isLoadingServices}
+                        className="sm:col-span-2 px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                      >
+                        <option value="">
+                          {isLoadingServices
+                            ? 'Loading active services...'
+                            : activeServices.length === 0
+                            ? 'No active services in catalogue'
+                            : 'Select a service (Laundry, Minibar, Room Service)...'}
+                        </option>
+                        {activeServices.map((svc) => (
+                          <option key={svc.id} value={svc.id}>
+                            {svc.name} ({svc.category}) — {formatETB(svc.unitPrice)}
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="number"
+                        aria-label="Service quantity"
+                        min={1}
+                        value={serviceQty}
+                        onChange={(e) => setServiceQty(Math.max(1, Number(e.target.value) || 1))}
+                        placeholder="Qty"
+                        className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+                      />
+
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="primary"
+                        isLoading={addServiceOrderMutation.isPending}
+                        disabled={!selectedServiceId || serviceQty < 1}
+                      >
+                        Post Order
+                      </Button>
+                    </div>
+
+                    <input
+                      type="text"
+                      aria-label="Service order notes"
+                      value={serviceNotes}
+                      onChange={(e) => setServiceNotes(e.target.value)}
+                      placeholder="Optional notes (e.g. Same-day pressing, no ice)..."
+                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                    />
+
+                    {lastServiceOrderSummary && (
+                      <div className="rounded-lg bg-white border border-emerald-200 px-3 py-2 text-[11px] space-y-1">
+                        <div className="flex justify-between font-semibold text-slate-900">
+                          <span>Posted: {lastServiceOrderSummary.description}</span>
+                          <span className="tabular-nums">
+                            {formatETB(lastServiceOrderSummary.chargeAmount)}
+                          </span>
+                        </div>
+                        {lastServiceOrderSummary.taxLines.map((t) => (
+                          <div key={t.id} className="flex justify-between text-slate-600 pl-3">
+                            <span>↳ {t.description}</span>
+                            <span className="tabular-nums">{formatETB(t.amount)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </form>
                 )}
               </div>
             )}

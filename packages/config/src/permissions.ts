@@ -75,7 +75,17 @@ export const PERMISSIONS = {
   BILLING_CREATE: 'billing:create',
   BILLING_READ: 'billing:read',
   BILLING_UPDATE: 'billing:update',
+  BILLING_REVERSE: 'billing:reverse',
   BILLING_DELETE: 'billing:delete',
+  PAYMENTS_REFUND: 'payments:refund',
+
+  // Services & Service Orders
+  SERVICES_CREATE: 'services:create',
+  SERVICES_READ: 'services:read',
+  SERVICES_UPDATE: 'services:update',
+  SERVICE_ORDERS_CREATE: 'service_orders:create',
+  SERVICE_ORDERS_READ: 'service_orders:read',
+  SERVICE_ORDERS_UPDATE: 'service_orders:update',
 
   // Night Audit
   NIGHT_AUDIT_CREATE: 'night_audit:create',

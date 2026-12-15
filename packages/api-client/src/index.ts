@@ -10,6 +10,13 @@ export * from './folios.api';
 export * from './payments.api';
 export * from './billing.api';
 export * from './front-desk.api';
+export * from './services.api';
+export * from './invoices.api';
+export * from './cashier-shifts.api';
+export * from './hotels.api';
+export * from './tax-rules.api';
+export * from './users.api';
+export * from './roles.api';
 
 import { AxiosInstance } from 'axios';
 import { createAuthApi } from './auth.api';
@@ -23,6 +30,13 @@ import { createFoliosApi } from './folios.api';
 import { createPaymentsApi } from './payments.api';
 import { createBillingApi } from './billing.api';
 import { createFrontDeskApi } from './front-desk.api';
+import { createServicesApi, createServiceOrdersApi } from './services.api';
+import { createInvoicesApi } from './invoices.api';
+import { createCashierShiftsApi } from './cashier-shifts.api';
+import { createHotelsApi } from './hotels.api';
+import { createTaxRulesApi } from './tax-rules.api';
+import { createUsersApi } from './users.api';
+import { createRolesApi } from './roles.api';
 
 export function createEhmsApi(client: AxiosInstance) {
   return {
@@ -37,6 +51,14 @@ export function createEhmsApi(client: AxiosInstance) {
     payments: createPaymentsApi(client),
     billing: createBillingApi(client),
     frontDesk: createFrontDeskApi(client),
+    services: createServicesApi(client),
+    serviceOrders: createServiceOrdersApi(client),
+    invoices: createInvoicesApi(client),
+    cashierShifts: createCashierShiftsApi(client),
+    hotel: createHotelsApi(client),
+    taxRules: createTaxRulesApi(client),
+    users: createUsersApi(client),
+    roles: createRolesApi(client),
   };
 }
 
