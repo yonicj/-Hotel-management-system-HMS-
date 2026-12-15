@@ -293,6 +293,7 @@ model FolioCharge {
   reversedBy     FolioCharge?  @relation("ChargeReversal")
   parentCharge   FolioCharge?  @relation("ChargeTaxLines", fields: [parentChargeId], references: [id])
   childCharges   FolioCharge[] @relation("ChargeTaxLines")
+  serviceOrder   ServiceOrder?
 
   @@index([folioId])
   @@index([chargeType])
@@ -386,6 +387,7 @@ model Service {
   name      String
   category  String
   unitPrice Decimal  @map("unit_price") @db.Decimal(10, 2)
+  isTaxable Boolean  @default(true) @map("is_taxable")
   isActive  Boolean  @default(true) @map("is_active")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
 
@@ -404,18 +406,22 @@ model ServiceOrder {
   reservationId String             @map("reservation_id")
   folioId       String             @map("folio_id")
   serviceId     String             @map("service_id")
+  folioChargeId String?            @unique @map("folio_charge_id")
   quantity      Int                @default(1)
   unitPrice     Decimal            @map("unit_price") @db.Decimal(10, 2)
   totalAmount   Decimal            @map("total_amount") @db.Decimal(10, 2)
   status        ServiceOrderStatus @default(PENDING)
   notes         String?
+  cancelReason  String?            @map("cancel_reason")
+  cancelledAt   DateTime?          @map("cancelled_at") @db.Timestamptz
   orderedBy     String             @map("ordered_by")
   orderedAt     DateTime           @default(now()) @map("ordered_at") @db.Timestamptz
 
-  reservation   Reservation @relation(fields: [reservationId], references: [id])
-  folio         Folio       @relation(fields: [folioId], references: [id])
-  service       Service     @relation(fields: [serviceId], references: [id])
-  orderedByUser User        @relation(fields: [orderedBy], references: [id])
+  reservation   Reservation  @relation(fields: [reservationId], references: [id])
+  folio         Folio        @relation(fields: [folioId], references: [id])
+  service       Service      @relation(fields: [serviceId], references: [id])
+  folioCharge   FolioCharge? @relation(fields: [folioChargeId], references: [id])
+  orderedByUser User         @relation(fields: [orderedBy], references: [id])
 
   @@index([reservationId])
   @@index([folioId])
@@ -427,6 +433,7 @@ model ServiceOrder {
 enum ServiceOrderStatus {
   PENDING
   IN_PROGRESS
+  POSTED
   COMPLETED
   CANCELLED
 }

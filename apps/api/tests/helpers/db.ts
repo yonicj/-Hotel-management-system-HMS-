@@ -201,6 +201,9 @@ export async function seedTestBaseline(client: PrismaClient = defaultPrisma) {
         PERMISSIONS.BILLING_READ,
         PERMISSIONS.BILLING_CREATE,
         PERMISSIONS.BILLING_UPDATE,
+        PERMISSIONS.SERVICES_READ,
+        PERMISSIONS.SERVICE_ORDERS_READ,
+        PERMISSIONS.SERVICE_ORDERS_CREATE,
       ],
     ],
     [
@@ -223,6 +226,8 @@ export async function seedTestBaseline(client: PrismaClient = defaultPrisma) {
         PERMISSIONS.BILLING_CREATE,
         PERMISSIONS.BILLING_UPDATE,
         PERMISSIONS.BILLING_REVERSE,
+        PERMISSIONS.SERVICES_READ,
+        PERMISSIONS.SERVICE_ORDERS_READ,
         PERMISSIONS.REPORTS_READ,
         PERMISSIONS.NIGHT_AUDIT_READ,
         PERMISSIONS.NIGHT_AUDIT_CREATE,

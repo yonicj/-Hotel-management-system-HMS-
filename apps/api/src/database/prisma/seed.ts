@@ -133,6 +133,9 @@ async function main() {
     PERMISSIONS.BILLING_READ,
     PERMISSIONS.BILLING_CREATE,
     PERMISSIONS.BILLING_UPDATE,
+    PERMISSIONS.SERVICES_READ,
+    PERMISSIONS.SERVICE_ORDERS_READ,
+    PERMISSIONS.SERVICE_ORDERS_CREATE,
   ];
   for (const permKey of receptionistPerms) {
     const perm = allPermissions[permKey];
@@ -167,6 +170,8 @@ async function main() {
     PERMISSIONS.BILLING_CREATE,
     PERMISSIONS.BILLING_UPDATE,
     PERMISSIONS.BILLING_REVERSE,
+    PERMISSIONS.SERVICES_READ,
+    PERMISSIONS.SERVICE_ORDERS_READ,
     PERMISSIONS.REPORTS_READ,
     PERMISSIONS.NIGHT_AUDIT_READ,
     PERMISSIONS.NIGHT_AUDIT_CREATE,
@@ -368,6 +373,33 @@ async function main() {
     }
   }
   console.log('✅ Rooms seeded (6 rooms)');
+
+  // ─── Sample Service Catalogue (Development Seed Only) ─────────────────────
+  const sampleServices = [
+    { name: 'Laundry', category: 'LAUNDRY', unitPrice: 250, isTaxable: true },
+    { name: 'Minibar', category: 'MINIBAR', unitPrice: 180, isTaxable: true },
+    { name: 'Room service', category: 'FNB', unitPrice: 450, isTaxable: true },
+    { name: 'Airport pickup', category: 'MISC', unitPrice: 1200, isTaxable: true },
+  ];
+
+  for (const svc of sampleServices) {
+    const existing = await prisma.service.findFirst({
+      where: { hotelId: hotel.id, name: svc.name },
+    });
+    if (!existing) {
+      await prisma.service.create({
+        data: {
+          hotelId: hotel.id,
+          name: svc.name,
+          category: svc.category,
+          unitPrice: svc.unitPrice,
+          isTaxable: svc.isTaxable,
+          isActive: true,
+        },
+      });
+    }
+  }
+  console.log('✅ Sample service catalogue seeded (Laundry, Minibar, Room service, Airport pickup)');
 
   console.log('\n🎉 Seeding complete!');
   console.log('   Login: admin@grandhotel.com / Admin@1234');

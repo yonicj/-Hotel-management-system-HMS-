@@ -27,6 +27,8 @@ import frontDeskRoutes from './modules/front-desk/front-desk.routes';
 import housekeepingRoutes from './modules/housekeeping/housekeeping.routes';
 import maintenanceRoutes from './modules/maintenance/maintenance.routes';
 import billingRoutes from './modules/billing/billing.routes';
+import serviceRoutes from './modules/services/services.routes';
+import serviceOrderRoutes from './modules/service-orders/service-orders.routes';
 import nightAuditRoutes from './modules/night-audit/night-audit.routes';
 import reportRoutes from './modules/reports/reports.routes';
 import auditLogRoutes from './modules/audit-log/audit-log.routes';
@@ -83,6 +85,8 @@ export function createApp(): Express {
   app.use(`${API}/housekeeping`, housekeepingRoutes);
   app.use(`${API}/maintenance`, maintenanceRoutes);
   app.use(`${API}/billing`, billingRoutes);
+  app.use(`${API}/services`, serviceRoutes);
+  app.use(`${API}/service-orders`, serviceOrderRoutes);
   app.use(`${API}/night-audit`, nightAuditRoutes);
   app.use(`${API}/reports`, reportRoutes);
   app.use(`${API}/audit-log`, auditLogRoutes);
