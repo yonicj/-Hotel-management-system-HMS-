@@ -46,6 +46,11 @@ describe('Invoices, Credit Notes, Gap-Free Numbering & Immutability Tests (Phase
       loginAs(ROLES.RECEPTIONIST, { email: rec.email, password: rec.plainPassword }),
     ]);
 
+    await request(app)
+      .post('/api/cashier-shifts/open')
+      .set('Authorization', `Bearer ${receptionistToken}`)
+      .send({ openingFloat: 0 });
+
     const room = await createRoom({ hotelId, roomNumber: 'INV64-BASE', status: 'AVAILABLE' });
     roomTypeId = room.roomTypeId;
     floorId = room.floorId;

@@ -61,6 +61,11 @@ describe('Billing Ledger Immutability & Charge Reversal Integration Tests', () =
       }),
     ]);
 
+    await request(app)
+      .post('/api/cashier-shifts/open')
+      .set('Authorization', `Bearer ${receptionistToken}`)
+      .send({ openingFloat: 0 });
+
     const room = await createRoom({ hotelId, roomNumber: 'INV-101', status: 'AVAILABLE' });
     roomTypeId = room.roomTypeId;
     floorId = room.floorId;

@@ -12,6 +12,7 @@ export * from './billing.api';
 export * from './front-desk.api';
 export * from './services.api';
 export * from './invoices.api';
+export * from './cashier-shifts.api';
 
 import { AxiosInstance } from 'axios';
 import { createAuthApi } from './auth.api';
@@ -27,6 +28,7 @@ import { createBillingApi } from './billing.api';
 import { createFrontDeskApi } from './front-desk.api';
 import { createServicesApi, createServiceOrdersApi } from './services.api';
 import { createInvoicesApi } from './invoices.api';
+import { createCashierShiftsApi } from './cashier-shifts.api';
 
 export function createEhmsApi(client: AxiosInstance) {
   return {
@@ -44,6 +46,7 @@ export function createEhmsApi(client: AxiosInstance) {
     services: createServicesApi(client),
     serviceOrders: createServiceOrdersApi(client),
     invoices: createInvoicesApi(client),
+    cashierShifts: createCashierShiftsApi(client),
   };
 }
 

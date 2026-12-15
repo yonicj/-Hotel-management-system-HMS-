@@ -60,6 +60,20 @@ test.describe('Phase 5 End-to-End Verification: Front Desk, Socket Sync, Overrid
     });
     receptionistUserId = receptionist.id;
 
+    const existingShift = await prisma.cashierShift.findFirst({
+      where: { hotelId, userId: receptionistUserId, status: 'OPEN' },
+    });
+    if (!existingShift) {
+      await prisma.cashierShift.create({
+        data: {
+          hotelId,
+          userId: receptionistUserId,
+          openingFloat: 500,
+          status: 'OPEN',
+        },
+      });
+    }
+
     const floor = await prisma.floor.upsert({
       where: {
         hotelId_floorNumber: { hotelId, floorNumber: 5 },

@@ -153,5 +153,10 @@
 > 1. **Gregorian Calendar Year vs. Ethiopian Fiscal Year (Hamle 1 – Sene 30):** Currently, gap-free invoice and credit-note numbers (`INV-2026-000001`, `CN-2026-000001`) key `invoice_counters` by the **Gregorian calendar year** in the hotel's local timezone. Confirm whether Ethiopian tax reporting requires resetting counters on the **Ethiopian fiscal year** (e.g., EFY 2018/2019 starting Hamle 1 / July 8) instead of January 1.
 > 2. **Fiscal Machine Receipt Gate:** `hotel.requireFiscalReceiptBeforeCheckout` defaults to `false`. Confirm whether check-out should stay unblocked or require a `ManualFiscalProvider` receipt number (`fiscalReceiptNumber`) before completing guest check-out.
 
+### 2.12. Foreign-Currency Payments *(DEFERRED — NEEDS PILOT HOTEL CONFIRMATION)*
+> **Confirmation Status:** **DEFERRED — BUILD ONLY IF CONFIRMED BY PILOT HOTEL.**  
+> Currently, all payments, refunds, folios, and invoices operate strictly in `ETB`. Storing `currency`, `originalAmount`, and `exchangeRate` on `Payment` rows (while keeping folio balances and invoices in `ETB`) has **not** been built and will only be added if the pilot hotel confirms that front-desk staff accept direct cash/card payments in foreign currencies.
+
+
 
 

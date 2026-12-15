@@ -41,18 +41,23 @@ export interface FolioPaymentItem {
   id: string;
   folioId: string;
   reservationId: string;
+  cashierShiftId?: string | null;
   amount: number | string;
   method: PaymentMethod | string;
   referenceNumber?: string | null;
   status: string;
   processedAt: string;
+  warnings?: string[];
 }
 
 export interface FolioRefundItem {
   id: string;
   paymentId: string;
   folioId: string;
+  cashierShiftId?: string | null;
   amount: number | string;
+  method: PaymentMethod | string;
+  referenceNumber?: string | null;
   reason: string;
   status: string;
   processedAt: string;
@@ -91,6 +96,8 @@ export interface AddPaymentPayload {
 export interface AddRefundPayload {
   paymentId: string;
   amount: number;
+  method: PaymentMethod | string;
+  referenceNumber?: string;
   reason: string;
 }
 

@@ -32,7 +32,7 @@ router.post(
   ctrl.reverseCharge
 );
 router.post('/:id/payments', authorize(PERMISSIONS.BILLING_CREATE), validate(addPaymentSchema), ctrl.addPayment);
-router.post('/:id/refunds', authorize(PERMISSIONS.BILLING_UPDATE), validate(addRefundSchema), ctrl.addRefund);
+router.post('/:id/refunds', authorize(PERMISSIONS.PAYMENTS_REFUND), validate(addRefundSchema), ctrl.addRefund);
 router.post('/:id/close', authorize(PERMISSIONS.BILLING_UPDATE), validate(closeFolioSchema), ctrl.closeFolio);
 
 export default router;

@@ -6,16 +6,16 @@ import { prisma } from '../../config/database';
 import { AppError } from '../../shared/utils/app-error';
 import { AUDIT_ACTIONS, recordAuditLog } from '../../shared/utils/audit';
 import { getNightlyRateForDate } from '../rate-plans/rate-plans.service';
+import { getOpenShiftInTx } from '../cashier-shifts/cashier-shifts.service';
 import { postChargeWithTaxesInTx } from './tax-engine';
 import {
   AddChargeInput,
   AddPaymentInput,
   AddRefundInput,
   CloseFolioInput,
+  ELECTRONIC_PAYMENT_METHODS,
   ReverseChargeInput,
 } from './billing.schema';
-
-const REFERENCE_REQUIRED_METHODS = new Set(['TELEBIRR', 'CBE_BIRR', 'BANK_TRANSFER']);
 
 export function calculateFolioBalance(folio: {
   charges: Array<{ amount: any }>;
@@ -469,7 +469,7 @@ export async function addPayment(
     );
   }
 
-  if (REFERENCE_REQUIRED_METHODS.has(input.method) && !input.referenceNumber?.trim()) {
+  if (ELECTRONIC_PAYMENT_METHODS.has(input.method) && !input.referenceNumber?.trim()) {
     throw new AppError(
       `Reference number is required for ${input.method} payments`,
       400,
@@ -478,6 +478,7 @@ export async function addPayment(
   }
 
   const paymentAmount = roundMoney(paymentAmountDecimal);
+  const trimmedRef = input.referenceNumber?.trim() || null;
 
   return prisma.$transaction(async (tx) => {
     const folio = await tx.folio.findFirst({
@@ -499,6 +500,16 @@ export async function addPayment(
       throw new AppError('Cannot record payments on a closed folio', 400, ErrorCode.BAD_REQUEST);
     }
 
+    const effectiveHotelId = hotelId ?? folio.reservation.hotelId;
+    const openShift = await getOpenShiftInTx(tx, effectiveHotelId, processedBy);
+    if (input.method === 'CASH' && !openShift) {
+      throw new AppError(
+        'An open cashier shift is required before accepting CASH payments',
+        409,
+        ErrorCode.SHIFT_REQUIRED
+      );
+    }
+
     const { balance: currentBalance } = calculateFolioBalance(folio);
     const isBeforeCheckIn = ['PENDING', 'CONFIRMED'].includes(folio.reservation.status);
 
@@ -514,20 +525,39 @@ export async function addPayment(
       );
     }
 
+    const warnings: string[] = [];
+    if (trimmedRef) {
+      const priorDuplicate = await tx.payment.findFirst({
+        where: {
+          method: input.method as any,
+          referenceNumber: trimmedRef,
+          status: 'COMPLETED',
+          folio: { reservation: { hotelId: effectiveHotelId } },
+        },
+        select: { id: true, folioId: true },
+      });
+      if (priorDuplicate) {
+        warnings.push(
+          `Reference number "${trimmedRef}" has already been used for a ${input.method} payment`
+        );
+      }
+    }
+
     const payment = await tx.payment.create({
       data: {
         folioId,
         reservationId: folio.reservation.id,
+        cashierShiftId: input.method === 'CASH' ? openShift!.id : openShift?.id ?? null,
         amount: paymentAmount,
         method: input.method as any,
-        referenceNumber: input.referenceNumber?.trim() || null,
+        referenceNumber: trimmedRef,
         status: 'COMPLETED',
         processedBy,
       },
     });
 
     await recordAuditLog({
-      hotelId: hotelId ?? folio.reservation.hotelId,
+      hotelId: effectiveHotelId,
       userId: processedBy,
       action: AUDIT_ACTIONS.PAYMENT_RECORDED,
       entityType: 'Payment',
@@ -535,15 +565,20 @@ export async function addPayment(
       changes: {
         folioId,
         reservationId: folio.reservation.id,
+        cashierShiftId: payment.cashierShiftId,
         amount: paymentAmount.toString(),
         method: input.method,
         referenceNumber: payment.referenceNumber,
         status: 'COMPLETED',
+        ...(warnings.length > 0 ? { warnings } : {}),
       },
       tx,
     });
 
-    return payment;
+    return {
+      ...payment,
+      warnings,
+    };
   });
 }
 
@@ -562,7 +597,16 @@ export async function addRefund(
     );
   }
 
+  if (ELECTRONIC_PAYMENT_METHODS.has(input.method) && !input.referenceNumber?.trim()) {
+    throw new AppError(
+      `Reference number is required for ${input.method} refunds`,
+      400,
+      ErrorCode.VALIDATION_ERROR
+    );
+  }
+
   const refundAmount = roundMoney(refundAmountDecimal);
+  const trimmedRef = input.referenceNumber?.trim() || null;
 
   return prisma.$transaction(async (tx) => {
     const folio = await tx.folio.findFirst({
@@ -580,21 +624,69 @@ export async function addRefund(
       throw new AppError('Cannot record refunds on a closed folio', 400, ErrorCode.BAD_REQUEST);
     }
 
-    const payment = await tx.payment.findFirst({
-      where: { id: input.paymentId, folioId },
-    });
-    if (!payment) {
+    const effectiveHotelId = hotelId ?? folio.reservation.hotelId;
+    const openShift = await getOpenShiftInTx(tx, effectiveHotelId, processedBy);
+    if (input.method === 'CASH' && !openShift) {
+      throw new AppError(
+        'An open cashier shift is required before issuing CASH refunds',
+        409,
+        ErrorCode.SHIFT_REQUIRED
+      );
+    }
+
+    // Lock the target payment row so concurrent refunds cannot exceed its amount
+    const lockedPayments = await tx.$queryRawUnsafe<Array<{
+      id: string;
+      folio_id: string;
+      amount: string;
+      status: string;
+    }>>(
+      `SELECT "id", "folio_id", "amount"::text, "status"::text
+       FROM "payments"
+       WHERE "id" = $1 AND "folio_id" = $2
+       FOR UPDATE`,
+      input.paymentId,
+      folioId
+    );
+    if (!lockedPayments.length) {
       throw new AppError('Payment not found on folio', 404, ErrorCode.NOT_FOUND);
     }
+    const payment = lockedPayments[0];
     if (payment.status !== 'COMPLETED') {
       throw new AppError('Only COMPLETED payments can be refunded', 400, ErrorCode.BAD_REQUEST);
+    }
+
+    const existingRefunds = await tx.refund.findMany({
+      where: { paymentId: input.paymentId, status: { not: 'FAILED' } },
+      select: { amount: true },
+    });
+    const alreadyRefunded = existingRefunds.reduce(
+      (sum, r) => sum.plus(new Decimal(r.amount.toString())),
+      new Decimal(0)
+    );
+    const maxRefundable = new Decimal(payment.amount.toString()).minus(alreadyRefunded);
+
+    if (refundAmountDecimal.greaterThan(maxRefundable)) {
+      throw new AppError(
+        `Refund amount (${refundAmount.toFixed(2)} ETB) exceeds remaining refundable balance (${maxRefundable.toFixed(2)} ETB) for this payment`,
+        409,
+        ErrorCode.CONFLICT,
+        {
+          paymentAmount: roundMoney(payment.amount),
+          alreadyRefunded: roundMoney(alreadyRefunded),
+          remainingRefundable: roundMoney(maxRefundable),
+        }
+      );
     }
 
     const refund = await tx.refund.create({
       data: {
         paymentId: input.paymentId,
         folioId,
+        cashierShiftId: input.method === 'CASH' ? openShift!.id : openShift?.id ?? null,
         amount: refundAmount,
+        method: input.method as any,
+        referenceNumber: trimmedRef,
         reason: input.reason.trim(),
         status: 'COMPLETED',
         processedBy,
@@ -602,7 +694,7 @@ export async function addRefund(
     });
 
     await recordAuditLog({
-      hotelId: hotelId ?? folio.reservation.hotelId,
+      hotelId: effectiveHotelId,
       userId: processedBy,
       action: AUDIT_ACTIONS.REFUND_RECORDED,
       entityType: 'Refund',
@@ -610,7 +702,10 @@ export async function addRefund(
       changes: {
         folioId,
         paymentId: input.paymentId,
+        cashierShiftId: refund.cashierShiftId,
         amount: refundAmount.toString(),
+        method: input.method,
+        referenceNumber: trimmedRef,
         reason: input.reason.trim(),
         status: 'COMPLETED',
       },

@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
-const REFERENCE_REQUIRED_METHODS = new Set(['TELEBIRR', 'CBE_BIRR', 'BANK_TRANSFER']);
+export const ELECTRONIC_PAYMENT_METHODS = new Set([
+  'CREDIT_CARD',
+  'DEBIT_CARD',
+  'BANK_TRANSFER',
+  'TELEBIRR',
+  'CBE_BIRR',
+]);
 
 export const addChargeSchema = z.object({
   chargeType: z.enum([
@@ -39,7 +45,7 @@ export const addPaymentSchema = z
     referenceNumber: z.string().optional(),
   })
   .superRefine((data, ctx) => {
-    if (REFERENCE_REQUIRED_METHODS.has(data.method) && !data.referenceNumber?.trim()) {
+    if (ELECTRONIC_PAYMENT_METHODS.has(data.method) && !data.referenceNumber?.trim()) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: `Reference number is required for ${data.method} payments`,
@@ -48,11 +54,31 @@ export const addPaymentSchema = z
     }
   });
 
-export const addRefundSchema = z.object({
-  paymentId: z.string().uuid(),
-  amount: z.number().positive('Refund amount must be greater than zero'),
-  reason: z.string().min(1, 'Refund reason is required'),
-});
+export const addRefundSchema = z
+  .object({
+    paymentId: z.string().uuid(),
+    amount: z.number().positive('Refund amount must be greater than zero'),
+    reason: z.string().trim().min(1, 'Refund reason is required'),
+    method: z.enum([
+      'CASH',
+      'CREDIT_CARD',
+      'DEBIT_CARD',
+      'BANK_TRANSFER',
+      'TELEBIRR',
+      'CBE_BIRR',
+      'VOUCHER',
+    ]),
+    referenceNumber: z.string().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (ELECTRONIC_PAYMENT_METHODS.has(data.method) && !data.referenceNumber?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Reference number is required for ${data.method} refunds`,
+        path: ['referenceNumber'],
+      });
+    }
+  });
 
 export const closeFolioSchema = z
   .object({

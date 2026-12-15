@@ -77,6 +77,7 @@ export const PERMISSIONS = {
   BILLING_UPDATE: 'billing:update',
   BILLING_REVERSE: 'billing:reverse',
   BILLING_DELETE: 'billing:delete',
+  PAYMENTS_REFUND: 'payments:refund',
 
   // Services & Service Orders
   SERVICES_CREATE: 'services:create',

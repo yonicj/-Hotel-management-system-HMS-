@@ -5,6 +5,7 @@ import { Decimal, roundMoney } from '@ehms/utils';
 import { getHotelToday } from '../../shared/utils/hotel-date';
 import { recordAuditLog, AUDIT_ACTIONS } from '../../shared/utils/audit';
 import { postRoomNight } from '../billing/billing.service';
+import { settleReservationFeeInTx } from '../billing/fee-settlement';
 import { getNightlyRateForDate } from '../rate-plans/rate-plans.service';
 
 export async function getNightAuditStatus(hotelId: string) {
@@ -61,15 +62,37 @@ export async function runNightAudit(hotelId: string, userId: string) {
         }
       }
 
-      // 2. Mark no-shows and capture transitions in audit log
+      // 2. Mark no-shows, post NO_SHOW_FEE (with tax if configured), and evaluate folio closure
+      const hotel = await tx.hotel.findUnique({
+        where: { id: hotelId },
+        select: {
+          timezone: true,
+          noShowFeeType: true,
+          noShowFeeValue: true,
+          noShowFeeTaxable: true,
+        },
+      });
+      const noShowCutoff = new Date(`${auditDate}T00:00:00.000Z`);
       const noShowReservations = await tx.reservation.findMany({
-        where: { hotelId, status: 'CONFIRMED', checkInDate: { lt: new Date() } },
+        where: { hotelId, status: 'CONFIRMED', checkInDate: { lte: noShowCutoff } },
       });
 
       for (const res of noShowReservations) {
         await tx.reservation.update({
           where: { id: res.id },
           data: { status: 'NO_SHOW' },
+        });
+
+        const settlement = await settleReservationFeeInTx(tx, {
+          reservation: res,
+          chargeType: 'NO_SHOW_FEE',
+          description: `No-show fee - ${res.confirmationNumber}`,
+          feeType: hotel?.noShowFeeType || 'FIRST_NIGHT',
+          feeValue: hotel?.noShowFeeValue ?? 100,
+          feeTaxable: hotel?.noShowFeeTaxable ?? true,
+          applyFee: true,
+          userId,
+          timezone: hotel?.timezone || 'Africa/Addis_Ababa',
         });
 
         await recordAuditLog({
@@ -81,6 +104,9 @@ export async function runNightAudit(hotelId: string, userId: string) {
           changes: {
             before: { status: 'CONFIRMED' },
             after: { status: 'NO_SHOW' },
+            noShowFeeTotalWithTax: settlement.feeTotalWithTax,
+            resultingFolioBalance: settlement.balance,
+            resultingFolioStatus: settlement.folioStatus,
           },
           tx,
         });
