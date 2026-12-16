@@ -158,6 +158,36 @@ const STATUS_CONFIGS: Record<string, StatusConfig> = {
     border: 'border-emerald-200',
     dot: 'bg-emerald-500',
   },
+
+  // ─── Housekeeping & Maintenance Statuses ───────────────────────────────────
+  IN_PROGRESS: {
+    label: 'In Progress',
+    bg: 'bg-sky-50',
+    text: 'text-sky-700',
+    border: 'border-sky-200',
+    dot: 'bg-sky-500',
+  },
+  VERIFIED: {
+    label: 'Verified',
+    bg: 'bg-emerald-50',
+    text: 'text-emerald-700',
+    border: 'border-emerald-200',
+    dot: 'bg-emerald-500',
+  },
+  REPORTED: {
+    label: 'Reported',
+    bg: 'bg-amber-50',
+    text: 'text-amber-700',
+    border: 'border-amber-200',
+    dot: 'bg-amber-500',
+  },
+  RESOLVED: {
+    label: 'Resolved',
+    bg: 'bg-emerald-50',
+    text: 'text-emerald-700',
+    border: 'border-emerald-200',
+    dot: 'bg-emerald-500',
+  },
 };
 
 const DEFAULT_CONFIG: StatusConfig = {

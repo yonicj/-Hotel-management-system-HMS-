@@ -18,6 +18,24 @@ import {
   UpdateTaskStatusInput,
 } from './housekeeping.schema';
 
+const housekeepingRoomSelect = {
+  id: true,
+  roomNumber: true,
+  status: true,
+  floorId: true,
+  roomTypeId: true,
+  isSmoking: true,
+  floor: { select: { id: true, floorNumber: true, name: true } },
+  roomType: { select: { id: true, name: true, maxOccupancy: true } },
+} as const;
+
+const TASK_PRIORITY_WEIGHT: Record<string, number> = {
+  URGENT: 4,
+  HIGH: 3,
+  NORMAL: 2,
+  LOW: 1,
+};
+
 async function lockAndLoadTaskForHotel(
   tx: Prisma.TransactionClient,
   taskId: string,
@@ -31,7 +49,7 @@ async function lockAndLoadTaskForHotel(
   const task = await tx.housekeepingTask.findFirst({
     where: { id: taskId, room: { hotelId } },
     include: {
-      room: true,
+      room: { select: housekeepingRoomSelect },
       assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
     },
   });
@@ -55,7 +73,10 @@ export async function getTasks(
 
   return prisma.housekeepingTask.findMany({
     where: {
-      room: { hotelId },
+      room: {
+        hotelId,
+        ...(query.floorId ? { floorId: query.floorId } : {}),
+      },
       scheduledDate,
       ...(query.status ? { status: query.status } : {}),
       ...(query.taskType ? { taskType: query.taskType } : {}),
@@ -66,7 +87,7 @@ export async function getTasks(
         : {}),
     },
     include: {
-      room: { include: { roomType: true } },
+      room: { select: housekeepingRoomSelect },
       assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
     },
     orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
@@ -151,7 +172,7 @@ export async function createTask(
         scheduledDate: new Date(`${input.scheduledDate}T00:00:00.000Z`),
       },
       include: {
-        room: true,
+        room: { select: housekeepingRoomSelect },
         assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
       },
     });
@@ -214,7 +235,7 @@ export async function assignTask(
       where: { id },
       data: { assignedTo: input.assignedTo },
       include: {
-        room: { include: { roomType: true } },
+        room: { select: housekeepingRoomSelect },
         assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
       },
     });
@@ -260,7 +281,7 @@ export async function claimTask(id: string, hotelId: string, userId: string) {
       where: { id },
       data: { assignedTo: userId },
       include: {
-        room: { include: { roomType: true } },
+        room: { select: housekeepingRoomSelect },
         assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
       },
     });
@@ -279,6 +300,117 @@ export async function claimTask(id: string, hotelId: string, userId: string) {
     });
 
     return updated;
+  });
+}
+
+export async function autoAssignTasks(
+  hotelId: string,
+  actorUserId: string,
+  dateStr?: string
+) {
+  return prisma.$transaction(async (tx) => {
+    const scheduledDate = dateStr
+      ? new Date(`${dateStr}T00:00:00.000Z`)
+      : (await getHotelToday(hotelId, tx)).todayUtcDate;
+
+    const housekeepers = await tx.user.findMany({
+      where: {
+        hotelId,
+        isActive: true,
+        role: { name: ROLES.HOUSEKEEPER },
+      },
+      select: { id: true, firstName: true, lastName: true },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+    });
+
+    if (housekeepers.length === 0) {
+      throw new AppError(
+        'No active housekeepers available for auto-assignment',
+        409,
+        ErrorCode.CONFLICT
+      );
+    }
+
+    const openTasks = await tx.housekeepingTask.findMany({
+      where: {
+        room: { hotelId },
+        scheduledDate,
+        status: { in: ['PENDING', 'IN_PROGRESS'] },
+      },
+      include: {
+        room: { select: housekeepingRoomSelect },
+      },
+      orderBy: [{ createdAt: 'asc' }],
+    });
+
+    const loadByHk = new Map<string, number>();
+    for (const hk of housekeepers) {
+      loadByHk.set(hk.id, 0);
+    }
+    for (const t of openTasks) {
+      if (t.assignedTo && loadByHk.has(t.assignedTo)) {
+        loadByHk.set(t.assignedTo, (loadByHk.get(t.assignedTo) ?? 0) + 1);
+      }
+    }
+
+    const unassigned = openTasks
+      .filter((t) => t.assignedTo === null)
+      .sort((a, b) => {
+        const diff =
+          (TASK_PRIORITY_WEIGHT[b.priority] ?? 0) - (TASK_PRIORITY_WEIGHT[a.priority] ?? 0);
+        if (diff !== 0) return diff;
+        return a.createdAt.getTime() - b.createdAt.getTime();
+      });
+
+    if (unassigned.length === 0) {
+      return { assignedCount: 0, assignments: [] };
+    }
+
+    const assignments = [];
+    for (const task of unassigned) {
+      await tx.$queryRawUnsafe(
+        `SELECT "id" FROM "housekeeping_tasks" WHERE "id" = $1 FOR UPDATE`,
+        task.id
+      );
+
+      let chosenHk = housekeepers[0];
+      let minLoad = loadByHk.get(chosenHk.id) ?? 0;
+      for (const hk of housekeepers) {
+        const load = loadByHk.get(hk.id) ?? 0;
+        if (load < minLoad) {
+          chosenHk = hk;
+          minLoad = load;
+        }
+      }
+
+      const updated = await tx.housekeepingTask.update({
+        where: { id: task.id },
+        data: { assignedTo: chosenHk.id },
+        include: {
+          room: { select: housekeepingRoomSelect },
+          assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
+        },
+      });
+
+      loadByHk.set(chosenHk.id, minLoad + 1);
+
+      await recordAuditLog({
+        hotelId,
+        userId: actorUserId,
+        action: AUDIT_ACTIONS.HOUSEKEEPING_TASK_ASSIGNED,
+        entityType: 'HousekeepingTask',
+        entityId: task.id,
+        changes: {
+          before: { assignedTo: null },
+          after: { assignedTo: chosenHk.id, autoAssigned: true },
+        },
+        tx,
+      });
+
+      assignments.push(updated);
+    }
+
+    return { assignedCount: assignments.length, assignments };
   });
 }
 
@@ -435,7 +567,7 @@ export async function updateTaskStatus(
       where: { id },
       data: updateData,
       include: {
-        room: true,
+        room: { select: housekeepingRoomSelect },
         assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
       },
     });
@@ -487,8 +619,8 @@ export async function getHousekeepingBoard(
   const rooms = await prisma.room.findMany({
     where: { hotelId },
     include: {
-      roomType: true,
-      floor: true,
+      roomType: { select: { id: true, name: true, maxOccupancy: true } },
+      floor: { select: { id: true, floorNumber: true, name: true } },
       housekeepingTasks: {
         where: taskFilter,
         include: { assignedUser: { select: { id: true, firstName: true, lastName: true } } },

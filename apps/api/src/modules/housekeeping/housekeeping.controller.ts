@@ -42,6 +42,18 @@ export async function assignTask(req: Request, res: Response, next: NextFunction
   }
 }
 
+export async function autoAssignTasks(req: Request, res: Response, next: NextFunction) {
+  try {
+    sendSuccess(
+      res,
+      await service.autoAssignTasks(req.user!.hotelId, req.user!.userId, req.body?.date),
+      'Tasks auto-assigned'
+    );
+  } catch (e) {
+    next(e);
+  }
+}
+
 export async function claimTask(req: Request, res: Response, next: NextFunction) {
   try {
     sendSuccess(

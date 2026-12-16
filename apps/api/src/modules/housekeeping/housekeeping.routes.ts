@@ -6,6 +6,7 @@ import { authorize, requireRoles } from '../../shared/middleware/authorize';
 import { validate } from '../../shared/middleware/validate';
 import {
   assignTaskSchema,
+  autoAssignTasksSchema,
   createTaskSchema,
   listTasksQuerySchema,
   taskActionNotesSchema,
@@ -29,6 +30,13 @@ router.post(
   authorize(PERMISSIONS.HOUSEKEEPING_CREATE),
   validate(createTaskSchema),
   ctrl.createTask
+);
+router.post(
+  '/tasks/auto-assign',
+  managerOrAdmin,
+  authorize(PERMISSIONS.HOUSEKEEPING_UPDATE),
+  validate(autoAssignTasksSchema),
+  ctrl.autoAssignTasks
 );
 router.patch(
   '/tasks/:id/assign',

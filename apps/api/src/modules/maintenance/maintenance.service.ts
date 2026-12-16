@@ -1,4 +1,4 @@
-import { MaintenanceStatus, RoomStatus, TaskPriority } from '@prisma/client';
+import { MaintenanceStatus, Prisma, RoomStatus, TaskPriority } from '@prisma/client';
 import { ROLES } from '@ehms/config';
 import { ErrorCode } from '@ehms/types';
 import { prisma } from '../../config/database';
@@ -6,6 +6,7 @@ import { createPostCommitEventDispatcher } from '../../shared/events/room-status
 import { AppError } from '../../shared/utils/app-error';
 import { AUDIT_ACTIONS, recordAuditLog } from '../../shared/utils/audit';
 import {
+  AffectedReservationSummary,
   getAffectedReservationsForRoom,
   OPEN_MAINTENANCE_STATUSES,
 } from '../../shared/utils/availability';
@@ -15,14 +16,56 @@ import {
   ResolveMaintenanceInput,
 } from './maintenance.schema';
 
-export async function getMaintenanceReports(hotelId: string, roomId?: string) {
-  return prisma.maintenanceReport.findMany({
+export interface MaintenanceReportFilters {
+  roomId?: string;
+  status?: string;
+  priority?: string;
+}
+
+const maintenanceRoomInclude = {
+  include: {
+    floor: { select: { id: true, floorNumber: true, name: true } },
+    roomType: { select: { id: true, name: true, maxOccupancy: true } },
+  },
+} as const;
+
+export async function getMaintenanceReports(
+  hotelId: string,
+  roomIdOrFilters?: string | MaintenanceReportFilters,
+  userRole?: string
+) {
+  const filters: MaintenanceReportFilters =
+    typeof roomIdOrFilters === 'string'
+      ? { roomId: roomIdOrFilters }
+      : roomIdOrFilters || {};
+
+  const statusWhere: Prisma.MaintenanceReportWhereInput = {};
+  if (filters.status && filters.status !== 'ALL') {
+    if (filters.status === 'OPEN') {
+      statusWhere.status = { in: OPEN_MAINTENANCE_STATUSES };
+    } else if (['REPORTED', 'IN_PROGRESS', 'RESOLVED', 'CANCELLED'].includes(filters.status)) {
+      statusWhere.status = filters.status as MaintenanceStatus;
+    }
+  }
+
+  const priorityWhere: Prisma.MaintenanceReportWhereInput = {};
+  if (
+    filters.priority &&
+    filters.priority !== 'ALL' &&
+    ['LOW', 'NORMAL', 'HIGH', 'URGENT'].includes(filters.priority)
+  ) {
+    priorityWhere.priority = filters.priority as TaskPriority;
+  }
+
+  const reports = await prisma.maintenanceReport.findMany({
     where: {
       room: { hotelId },
-      ...(roomId ? { roomId } : {}),
+      ...(filters.roomId ? { roomId: filters.roomId } : {}),
+      ...statusWhere,
+      ...priorityWhere,
     },
     include: {
-      room: true,
+      room: maintenanceRoomInclude,
       reportedByUser: {
         select: { id: true, firstName: true, lastName: true, email: true },
       },
@@ -32,13 +75,46 @@ export async function getMaintenanceReports(hotelId: string, roomId?: string) {
     },
     orderBy: { reportedAt: 'desc' },
   });
+
+  const isHousekeeper = userRole === ROLES.HOUSEKEEPER;
+  if (isHousekeeper) {
+    return reports.map((r) => ({ ...r, affectedReservations: [] as AffectedReservationSummary[] }));
+  }
+
+  // Batch affected reservations once per open-report roomId so Managers/Front Desk can move them
+  const openRoomIds = Array.from(
+    new Set(
+      reports
+        .filter((r) => r.status === 'REPORTED' || r.status === 'IN_PROGRESS')
+        .map((r) => r.roomId)
+    )
+  );
+
+  const affectedByRoomId = new Map<string, AffectedReservationSummary[]>();
+  await Promise.all(
+    openRoomIds.map(async (rId) => {
+      affectedByRoomId.set(rId, await getAffectedReservationsForRoom(prisma, hotelId, rId));
+    })
+  );
+
+  return reports.map((r) => ({
+    ...r,
+    affectedReservations:
+      r.status === 'REPORTED' || r.status === 'IN_PROGRESS'
+        ? affectedByRoomId.get(r.roomId) ?? []
+        : [],
+  }));
 }
 
-export async function getMaintenanceReportById(id: string, hotelId: string) {
+export async function getMaintenanceReportById(
+  id: string,
+  hotelId: string,
+  userRole?: string
+) {
   const report = await prisma.maintenanceReport.findFirst({
     where: { id, room: { hotelId } },
     include: {
-      room: true,
+      room: maintenanceRoomInclude,
       reportedByUser: {
         select: { id: true, firstName: true, lastName: true, email: true },
       },
@@ -50,13 +126,25 @@ export async function getMaintenanceReportById(id: string, hotelId: string) {
   if (!report) {
     throw new AppError('Maintenance report not found', 404, ErrorCode.NOT_FOUND);
   }
-  return report;
+
+  const isHousekeeper = userRole === ROLES.HOUSEKEEPER;
+  const isOpen = report.status === 'REPORTED' || report.status === 'IN_PROGRESS';
+  const affectedReservations =
+    !isHousekeeper && isOpen
+      ? await getAffectedReservationsForRoom(prisma, hotelId, report.roomId)
+      : [];
+
+  return {
+    ...report,
+    affectedReservations,
+  };
 }
 
 export async function createMaintenanceReport(
   hotelId: string,
   data: CreateMaintenanceReportInput,
-  userId: string
+  userId: string,
+  userRole?: string
 ) {
   const events = createPostCommitEventDispatcher();
 
@@ -183,7 +271,10 @@ export async function createMaintenanceReport(
       tx,
     });
 
-    const affectedReservations = await getAffectedReservationsForRoom(tx, hotelId, room.id);
+    const affectedReservations =
+      userRole === ROLES.HOUSEKEEPER
+        ? []
+        : await getAffectedReservationsForRoom(tx, hotelId, room.id);
 
     return {
       ...report,

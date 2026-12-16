@@ -602,7 +602,8 @@ describe('Phase 7.2 Integration Tests: Maintenance Reports, Out-Of-Service & Aff
       },
     });
 
-    // Check affectedReservations via POST /api/maintenance
+    // Housekeeper posting maintenance receives [] for affectedReservations (no guest PII/names),
+    // while Manager/Receptionist reading or posting sees the exact 14-day affectedReservations list
     const maintRes = await request(app)
       .post('/api/maintenance')
       .set('Authorization', `Bearer ${housekeeperToken}`)
@@ -614,9 +615,15 @@ describe('Phase 7.2 Integration Tests: Maintenance Reports, Out-Of-Service & Aff
       });
 
     expect(maintRes.status).toBe(201);
-    const affectedMaintIds = maintRes.body.data.affectedReservations.map((r: any) => r.id);
+    expect(maintRes.body.data.affectedReservations).toEqual([]);
+
+    const mgrReportRes = await request(app)
+      .get(`/api/maintenance/${maintRes.body.data.id}`)
+      .set('Authorization', `Bearer ${managerToken}`);
+    expect(mgrReportRes.status).toBe(200);
+    const affectedMaintIds = mgrReportRes.body.data.affectedReservations.map((r: any) => r.id);
     expect(affectedMaintIds).toEqual([resIn3Days.id, resAt14Days.id]);
-    expect(maintRes.body.data.affectedReservations[0]).toMatchObject({
+    expect(mgrReportRes.body.data.affectedReservations[0]).toMatchObject({
       id: resIn3Days.id,
       checkInDate: addCalendarDays(todayStr, 3),
       checkOutDate: addCalendarDays(todayStr, 5),

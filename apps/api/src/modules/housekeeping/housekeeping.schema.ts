@@ -25,6 +25,13 @@ export const taskActionNotesSchema = z
   .optional()
   .default({});
 
+export const autoAssignTasksSchema = z
+  .object({
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  })
+  .optional()
+  .default({});
+
 export const listTasksQuerySchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   status: z.enum(['PENDING', 'IN_PROGRESS', 'COMPLETED', 'VERIFIED']).optional(),
@@ -32,9 +39,11 @@ export const listTasksQuerySchema = z.object({
     .enum(['CHECKOUT_CLEAN', 'STAYOVER_CLEAN', 'TURNDOWN', 'INSPECTION', 'MAINTENANCE'])
     .optional(),
   assignedTo: z.string().uuid().optional(),
+  floorId: z.string().uuid().optional(),
 });
 
 export type CreateTaskInput = z.infer<typeof createTaskSchema>;
 export type UpdateTaskStatusInput = z.infer<typeof updateTaskStatusSchema>;
 export type AssignTaskInput = z.infer<typeof assignTaskSchema>;
+export type AutoAssignTasksInput = z.infer<typeof autoAssignTasksSchema>;
 export type ListTasksQuery = z.infer<typeof listTasksQuerySchema>;

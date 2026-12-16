@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BedDouble,
@@ -150,6 +150,44 @@ export default function FrontDeskPage() {
     queryKey: ['front-desk', 'room-rack'],
     queryFn: () => api.frontDesk.getRoomRack(),
   });
+
+  // Deep-link support (?tab=room-rack&roomId=...) from /maintenance occupied alerts
+  const appliedDeepLinkRef = useRef(false);
+  useEffect(() => {
+    if (appliedDeepLinkRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab') as FrontDeskTab | null;
+    const roomIdParam = params.get('roomId');
+
+    if (
+      tabParam &&
+      (tabParam === 'arrivals' ||
+        tabParam === 'departures' ||
+        tabParam === 'in-house' ||
+        tabParam === 'room-rack')
+    ) {
+      setActiveTab(tabParam);
+    }
+
+    if (roomIdParam && roomRackFloors.length > 0) {
+      const targetRoom = roomRackFloors
+        .flatMap((f) => f.rooms)
+        .find((r) => r.id === roomIdParam);
+      if (targetRoom) {
+        appliedDeepLinkRef.current = true;
+        setActiveTab('room-rack');
+        setRoomDrawerSelection({
+          roomId: targetRoom.id,
+          roomNumber: targetRoom.roomNumber,
+          reservationId: targetRoom.currentReservationId,
+          initialTab: targetRoom.status === 'OCCUPIED' ? 'move' : 'folio',
+          rackRoom: targetRoom,
+        });
+      }
+    } else if (tabParam) {
+      appliedDeepLinkRef.current = true;
+    }
+  }, [roomRackFloors]);
 
   const arrivals = useMemo(() => {
     const items = arrivalsRes?.data || [];

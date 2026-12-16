@@ -476,4 +476,130 @@ describe('Housekeeping Task Lifecycle, Ownership, RBAC & Room Transitions', () =
       await new Promise<void>((resolve) => io.close(() => resolve()));
     }
   });
+
+  it('auto-assigns open tasks across active housekeepers and strips guest names, money, and IDs from Housekeeper responses', async () => {
+    const rA = await createRoom({
+      hotelId,
+      roomTypeId,
+      floorId,
+      roomNumber: 'HK-AUTO-A',
+      status: 'DIRTY',
+    });
+    const rB = await createRoom({
+      hotelId,
+      roomTypeId,
+      floorId,
+      roomNumber: 'HK-AUTO-B',
+      status: 'DIRTY',
+    });
+
+    const todayStr = todayInHotelTz('Africa/Addis_Ababa');
+    await prisma.housekeepingTask.createMany({
+      data: [
+        {
+          roomId: rA.id,
+          assignedTo: null,
+          taskType: 'CHECKOUT_CLEAN',
+          priority: 'HIGH',
+          status: 'PENDING',
+          scheduledDate: new Date(`${todayStr}T00:00:00.000Z`),
+        },
+        {
+          roomId: rB.id,
+          assignedTo: null,
+          taskType: 'CHECKOUT_CLEAN',
+          priority: 'URGENT',
+          status: 'PENDING',
+          scheduledDate: new Date(`${todayStr}T00:00:00.000Z`),
+        },
+      ],
+    });
+
+    // Receptionist / Housekeeper cannot trigger auto-assign (403)
+    const hkAutoDeny = await request(app)
+      .post('/api/housekeeping/tasks/auto-assign')
+      .set('Authorization', `Bearer ${hk1Token}`)
+      .send({});
+    expect(hkAutoDeny.status).toBe(403);
+
+    // Manager triggers auto-assign -> unassigned tasks distributed across active housekeepers
+    const autoRes = await request(app)
+      .post('/api/housekeeping/tasks/auto-assign')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({});
+    expect(autoRes.status).toBe(200);
+    expect(autoRes.body.data.assignedCount).toBeGreaterThanOrEqual(2);
+
+    // Verify floor is included and money (baseRate) / guest details are absent on tasks
+    const tasksRes = await request(app)
+      .get('/api/housekeeping/tasks')
+      .set('Authorization', `Bearer ${hk1Token}`);
+    expect(tasksRes.status).toBe(200);
+    const sample = tasksRes.body.data[0];
+    expect(sample.room.floor).toBeDefined();
+    expect(sample.room.roomType.baseRate).toBeUndefined();
+
+    // Privacy check on GET /api/maintenance: create upcoming reservation on rA, report maintenance,
+    // verify Manager sees affectedReservations with guest name while Housekeeper gets []
+    const upcomingGuest = await createGuest({
+      firstName: 'PrivateGuest',
+      lastName: 'HiddenFromHk',
+      phone: '+251911889900',
+      idType: 'PASSPORT',
+      idNumber: 'SECRET-ID-9988',
+      nationality: 'Ethiopian',
+    });
+    const arrRoom = await createRoom({
+      hotelId,
+      roomTypeId,
+      floorId,
+      roomNumber: 'HK-PRIV-901',
+      status: 'AVAILABLE',
+    });
+    await prisma.reservation.create({
+      data: {
+        confirmationNumber: 'RES-HK-PRIV',
+        hotelId,
+        roomTypeId,
+        roomId: arrRoom.id,
+        checkInDate: new Date(`${addCalendarDays(todayStr, 2)}T00:00:00.000Z`),
+        checkOutDate: new Date(`${addCalendarDays(todayStr, 4)}T00:00:00.000Z`),
+        adults: 1,
+        status: 'CONFIRMED',
+        totalAmount: 2500,
+        createdBy: managerId,
+        reservationGuests: {
+          create: { guestId: upcomingGuest.id, isPrimary: true },
+        },
+      },
+    });
+
+    const faultRes = await request(app)
+      .post('/api/maintenance')
+      .set('Authorization', `Bearer ${hk1Token}`)
+      .send({
+        roomId: arrRoom.id,
+        issueType: 'PLUMBING',
+        description: 'Sink leak',
+        priority: 'HIGH',
+      });
+    expect(faultRes.status).toBe(201);
+    expect(faultRes.body.data.affectedReservations).toEqual([]);
+    expect(JSON.stringify(faultRes.body.data)).not.toContain('PrivateGuest');
+    expect(JSON.stringify(faultRes.body.data)).not.toContain('SECRET-ID-9988');
+
+    const hkMaintList = await request(app)
+      .get('/api/maintenance')
+      .set('Authorization', `Bearer ${hk1Token}`);
+    expect(hkMaintList.status).toBe(200);
+    expect(JSON.stringify(hkMaintList.body.data)).not.toContain('PrivateGuest');
+
+    const mgrMaintList = await request(app)
+      .get('/api/maintenance')
+      .set('Authorization', `Bearer ${managerToken}`);
+    expect(mgrMaintList.status).toBe(200);
+    const mgrReport = mgrMaintList.body.data.find((r: any) => r.id === faultRes.body.data.id);
+    expect(mgrReport.affectedReservations).toHaveLength(1);
+    expect(mgrReport.affectedReservations[0].guest.fullName).toBe('PrivateGuest HiddenFromHk');
+  });
 });

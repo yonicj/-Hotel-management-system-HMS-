@@ -17,6 +17,8 @@ export * from './hotels.api';
 export * from './tax-rules.api';
 export * from './users.api';
 export * from './roles.api';
+export * from './housekeeping.api';
+export * from './maintenance.api';
 
 import { AxiosInstance } from 'axios';
 import { createAuthApi } from './auth.api';
@@ -37,6 +39,8 @@ import { createHotelsApi } from './hotels.api';
 import { createTaxRulesApi } from './tax-rules.api';
 import { createUsersApi } from './users.api';
 import { createRolesApi } from './roles.api';
+import { createHousekeepingApi } from './housekeeping.api';
+import { createMaintenanceApi } from './maintenance.api';
 
 export function createEhmsApi(client: AxiosInstance) {
   return {
@@ -59,6 +63,8 @@ export function createEhmsApi(client: AxiosInstance) {
     taxRules: createTaxRulesApi(client),
     users: createUsersApi(client),
     roles: createRolesApi(client),
+    housekeeping: createHousekeepingApi(client),
+    maintenance: createMaintenanceApi(client),
   };
 }
 

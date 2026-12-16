@@ -105,6 +105,8 @@ export function useRoomStatusSocket(options: UseRoomStatusSocketOptions = {}) {
       queryClient.invalidateQueries({ queryKey: ['front-desk', 'arrivals'] });
       queryClient.invalidateQueries({ queryKey: ['front-desk', 'departures'] });
       queryClient.invalidateQueries({ queryKey: ['rooms'] });
+      queryClient.invalidateQueries({ queryKey: ['housekeeping'] });
+      queryClient.invalidateQueries({ queryKey: ['maintenance'] });
 
       callbackRef.current?.(payload);
     };

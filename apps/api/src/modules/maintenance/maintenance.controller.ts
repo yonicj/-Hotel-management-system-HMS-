@@ -6,7 +6,15 @@ export async function getMaintenanceReports(req: Request, res: Response, next: N
   try {
     sendSuccess(
       res,
-      await service.getMaintenanceReports(req.user!.hotelId, req.query.roomId as string)
+      await service.getMaintenanceReports(
+        req.user!.hotelId,
+        {
+          roomId: req.query.roomId as string | undefined,
+          status: req.query.status as string | undefined,
+          priority: req.query.priority as string | undefined,
+        },
+        req.user!.role
+      )
     );
   } catch (err) {
     next(err);
@@ -17,7 +25,11 @@ export async function getMaintenanceReportById(req: Request, res: Response, next
   try {
     sendSuccess(
       res,
-      await service.getMaintenanceReportById(req.params.id, req.user!.hotelId)
+      await service.getMaintenanceReportById(
+        req.params.id,
+        req.user!.hotelId,
+        req.user!.role
+      )
     );
   } catch (err) {
     next(err);
@@ -28,7 +40,12 @@ export async function createMaintenanceReport(req: Request, res: Response, next:
   try {
     sendCreated(
       res,
-      await service.createMaintenanceReport(req.user!.hotelId, req.body, req.user!.userId),
+      await service.createMaintenanceReport(
+        req.user!.hotelId,
+        req.body,
+        req.user!.userId,
+        req.user!.role
+      ),
       'Maintenance report created'
     );
   } catch (err) {
