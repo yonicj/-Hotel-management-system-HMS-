@@ -1,6 +1,6 @@
 import { Prisma, PrismaClient } from '@prisma/client';
 import { ErrorCode } from '@ehms/types';
-import { eachNightDate, formatDateOnly } from '@ehms/utils';
+import { addCalendarDays, eachNightDate, formatDateOnly, todayInHotelTz } from '@ehms/utils';
 import { AppError } from './app-error';
 import { AUDIT_ACTIONS, recordAuditLog } from './audit';
 
@@ -69,6 +69,100 @@ export async function hasOpenMaintenanceReport(
     select: { id: true },
   });
   return Boolean(openReport);
+}
+
+export interface AffectedReservationSummary {
+  id: string;
+  confirmationNumber: string;
+  status: string;
+  checkInDate: string;
+  checkOutDate: string;
+  guest: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    fullName: string;
+    phone: string;
+    email: string | null;
+  } | null;
+}
+
+/**
+ * Returns active reservations assigned to `roomId` that arrive within the next
+ * 14 days (inclusive of today..today+14 in the hotel's timezone), so front-desk
+ * staff can reassign guests to other rooms.
+ */
+export async function getAffectedReservationsForRoom(
+  db: DbClient,
+  hotelId: string,
+  roomId: string,
+  now: Date = new Date()
+): Promise<AffectedReservationSummary[]> {
+  const hotel = await db.hotel.findUnique({
+    where: { id: hotelId },
+    select: { timezone: true },
+  });
+  const timezone = hotel?.timezone || 'Africa/Addis_Ababa';
+  const todayStr = todayInHotelTz(timezone, now);
+  const windowEndStr = addCalendarDays(todayStr, 14);
+  const startUtc = new Date(`${todayStr}T00:00:00.000Z`);
+  const endUtc = new Date(`${windowEndStr}T00:00:00.000Z`);
+
+  const rows = await db.reservation.findMany({
+    where: {
+      hotelId,
+      roomId,
+      ...activeArrivingHoldFilter(now),
+      checkInDate: {
+        gte: startUtc,
+        lte: endUtc,
+      },
+    },
+    orderBy: [{ checkInDate: 'asc' }, { createdAt: 'asc' }],
+    select: {
+      id: true,
+      confirmationNumber: true,
+      status: true,
+      checkInDate: true,
+      checkOutDate: true,
+      reservationGuests: {
+        where: { isPrimary: true },
+        take: 1,
+        select: {
+          guest: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              phone: true,
+              email: true,
+            },
+          },
+        },
+      },
+    },
+  });
+
+  return rows.map((r) => {
+    const primaryGuest = r.reservationGuests[0]?.guest ?? null;
+    return {
+      id: r.id,
+      confirmationNumber: r.confirmationNumber,
+      status: r.status,
+      checkInDate: formatDateOnly(r.checkInDate),
+      checkOutDate: formatDateOnly(r.checkOutDate),
+      guest: primaryGuest
+        ? {
+            id: primaryGuest.id,
+            firstName: primaryGuest.firstName,
+            lastName: primaryGuest.lastName,
+            fullName: `${primaryGuest.firstName} ${primaryGuest.lastName}`,
+            phone: primaryGuest.phone,
+            email: primaryGuest.email,
+          }
+        : null,
+    };
+  });
 }
 
 /**

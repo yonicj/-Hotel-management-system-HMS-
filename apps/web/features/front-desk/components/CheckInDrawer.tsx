@@ -76,6 +76,7 @@ export const CheckInDrawer: React.FC<CheckInDrawerProps> = ({
     queryKey: ['front-desk', 'check-in-detail', targetReservationId],
     queryFn: () => api.reservations.getById(targetReservationId!),
     enabled: Boolean(targetReservationId),
+    refetchOnMount: 'always',
   });
 
   const primaryGuest = useMemo(() => {
@@ -102,6 +103,7 @@ export const CheckInDrawer: React.FC<CheckInDrawerProps> = ({
         roomTypeId: roomTypeId || undefined,
       }),
     enabled: Boolean(isOpen && checkInDateStr && checkOutDateStr && roomTypeId),
+    refetchOnMount: 'always',
   });
 
   const cleanAssignableRooms = useMemo(() => {
@@ -132,7 +134,10 @@ export const CheckInDrawer: React.FC<CheckInDrawerProps> = ({
 
   // Sync form state whenever drawer target or loaded data changes
   useEffect(() => {
-    if (!targetReservationId) return;
+    if (!targetReservationId) {
+      setSelectedRoomId('');
+      return;
+    }
     setSelectedRoomId('');
     setActionError(null);
     setCompanions([]);
@@ -149,10 +154,13 @@ export const CheckInDrawer: React.FC<CheckInDrawerProps> = ({
   }, [primaryGuest]);
 
   useEffect(() => {
+    if (selectedRoomId) return;
     const preAssignedRoom = (fullReservation as any)?.room || arrival?.room;
-    if (preAssignedRoom && preAssignedRoom.status === 'AVAILABLE') {
-      setSelectedRoomId(preAssignedRoom.id);
-    } else if (cleanAssignableRooms.length > 0 && !selectedRoomId) {
+    if (preAssignedRoom) {
+      if (preAssignedRoom.status === 'AVAILABLE') {
+        setSelectedRoomId(preAssignedRoom.id);
+      }
+    } else if (cleanAssignableRooms.length > 0) {
       setSelectedRoomId(cleanAssignableRooms[0].id);
     }
   }, [fullReservation, arrival, cleanAssignableRooms, selectedRoomId]);

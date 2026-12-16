@@ -1,3 +1,4 @@
+import { formatDateOnly, todayInHotelTz } from '@ehms/utils';
 import { prisma } from '../../config/database';
 import { AppError } from '../../shared/utils/app-error';
 import { ErrorCode } from '@ehms/types';
@@ -5,13 +6,14 @@ import { createPostCommitEventDispatcher } from '../../shared/events/room-status
 import { recordAuditLog, AUDIT_ACTIONS } from '../../shared/utils/audit';
 import {
   activeReservationFilter,
+  getAffectedReservationsForRoom,
   sellableRoomFilter,
 } from '../../shared/utils/availability';
 import {
   attachEffectiveStatus,
   computeRoomEffectiveStatus,
 } from '../../shared/utils/effective-status';
-import { CreateRoomInput, UpdateRoomStatusInput } from './rooms.schema';
+import { CreateRoomInput, OutOfServiceInput, UpdateRoomStatusInput } from './rooms.schema';
 
 export async function getRooms(hotelId: string) {
   const rooms = await prisma.room.findMany({
@@ -162,7 +164,13 @@ export async function updateRoomStatus(
   const { updated, effectiveStatus } = await prisma.$transaction(async (tx) => {
     const res = await tx.room.update({
       where: { id },
-      data: { status: input.status as any, notes: input.notes },
+      data: {
+        status: input.status as any,
+        notes: input.notes,
+        ...(room.status === 'OUT_OF_SERVICE' && input.status !== 'OUT_OF_SERVICE'
+          ? { outOfServiceReason: null, expectedBackDate: null }
+          : {}),
+      },
     });
 
     const computedEffective = await computeRoomEffectiveStatus(id, hotelId, res.status, tx);
@@ -196,4 +204,133 @@ export async function updateRoomStatus(
   events.flush();
 
   return { ...updated, effectiveStatus };
+}
+
+export async function markOutOfService(
+  id: string,
+  input: OutOfServiceInput,
+  updatedBy: string,
+  hotelId: string
+) {
+  const parsedExpectedBack = new Date(`${input.expectedBackDate}T00:00:00.000Z`);
+  if (
+    isNaN(parsedExpectedBack.getTime()) ||
+    formatDateOnly(parsedExpectedBack) !== input.expectedBackDate
+  ) {
+    throw new AppError(
+      'expectedBackDate must be a valid YYYY-MM-DD calendar date',
+      400,
+      ErrorCode.VALIDATION_ERROR
+    );
+  }
+
+  const events = createPostCommitEventDispatcher();
+
+  const result = await prisma.$transaction(async (tx) => {
+    const existingLookup = await tx.room.findFirst({
+      where: { id, hotelId },
+      select: { id: true },
+    });
+    if (!existingLookup) {
+      throw new AppError('Room not found', 404, ErrorCode.NOT_FOUND);
+    }
+
+    await tx.$queryRawUnsafe(
+      `SELECT id FROM rooms WHERE id = $1 AND hotel_id = $2 FOR UPDATE`,
+      id,
+      hotelId
+    );
+
+    const [room, hotel] = await Promise.all([
+      tx.room.findFirst({
+        where: { id, hotelId },
+        include: { roomType: true, floor: true },
+      }),
+      tx.hotel.findUnique({
+        where: { id: hotelId },
+        select: { timezone: true },
+      }),
+    ]);
+
+    if (!room) {
+      throw new AppError('Room not found', 404, ErrorCode.NOT_FOUND);
+    }
+
+    const todayStr = todayInHotelTz(hotel?.timezone || 'Africa/Addis_Ababa');
+    if (input.expectedBackDate < todayStr) {
+      throw new AppError(
+        `expectedBackDate (${input.expectedBackDate}) cannot be before today (${todayStr})`,
+        400,
+        ErrorCode.VALIDATION_ERROR
+      );
+    }
+
+    if (room.status === 'OCCUPIED') {
+      throw new AppError(
+        `Room ${room.roomNumber} is currently OCCUPIED. Move or check out the guest before marking it OUT_OF_SERVICE.`,
+        409,
+        ErrorCode.CONFLICT,
+        { roomNumber: room.roomNumber, status: room.status }
+      );
+    }
+
+    const previousStatus = room.status;
+    const updated = await tx.room.update({
+      where: { id },
+      data: {
+        status: 'OUT_OF_SERVICE',
+        outOfServiceReason: input.reason,
+        expectedBackDate: parsedExpectedBack,
+      },
+      include: { roomType: true, floor: true },
+    });
+
+    const effectiveStatus = await computeRoomEffectiveStatus(id, hotelId, updated.status, tx);
+
+    if (previousStatus !== 'OUT_OF_SERVICE') {
+      events.queueRoomStatusTransition({
+        hotelId,
+        roomId: id,
+        roomNumber: room.roomNumber,
+        previousStatus,
+        newStatus: 'OUT_OF_SERVICE',
+        effectiveStatus,
+        updatedBy,
+        reservationId: null,
+      });
+    }
+
+    await recordAuditLog({
+      hotelId,
+      userId: updatedBy,
+      action: AUDIT_ACTIONS.ROOM_STATUS_UPDATED,
+      entityType: 'Room',
+      entityId: id,
+      changes: {
+        before: {
+          status: previousStatus,
+          outOfServiceReason: room.outOfServiceReason,
+          expectedBackDate: room.expectedBackDate ? formatDateOnly(room.expectedBackDate) : null,
+        },
+        after: {
+          status: 'OUT_OF_SERVICE',
+          outOfServiceReason: input.reason,
+          expectedBackDate: input.expectedBackDate,
+        },
+        reason: input.reason,
+      },
+      tx,
+    });
+
+    const affectedReservations = await getAffectedReservationsForRoom(tx, hotelId, id);
+
+    return {
+      ...updated,
+      effectiveStatus,
+      affectedReservations,
+    };
+  });
+
+  events.flush();
+  return result;
 }

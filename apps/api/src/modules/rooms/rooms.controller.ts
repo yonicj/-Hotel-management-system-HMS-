@@ -52,3 +52,13 @@ export async function updateRoomStatus(req: Request, res: Response, next: NextFu
     );
   } catch (err) { next(err); }
 }
+
+export async function markOutOfService(req: Request, res: Response, next: NextFunction) {
+  try {
+    sendSuccess(
+      res,
+      await roomsService.markOutOfService(req.params.id, req.body, req.user!.userId, req.user!.hotelId),
+      'Room marked out of service'
+    );
+  } catch (err) { next(err); }
+}

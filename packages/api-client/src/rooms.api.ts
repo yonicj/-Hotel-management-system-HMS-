@@ -21,6 +21,8 @@ export interface RoomItem {
   effectiveStatus?: RoomStatus;
   isSmoking: boolean;
   notes?: string | null;
+  outOfServiceReason?: string | null;
+  expectedBackDate?: string | null;
   createdAt?: string;
   updatedAt?: string;
   roomType?: RoomTypeItem;
@@ -55,6 +57,13 @@ export const createRoomsApi = (client: AxiosInstance) => ({
   },
   updateStatus: async (id: string, status: RoomStatus | string, notes?: string): Promise<RoomItem> => {
     const res = await client.put(`/rooms/${id}/status`, { status, notes });
+    return res.data?.data ?? res.data;
+  },
+  markOutOfService: async (
+    id: string,
+    data: { reason: string; expectedBackDate: string }
+  ): Promise<RoomItem & { affectedReservations?: any[] }> => {
+    const res = await client.patch(`/rooms/${id}/out-of-service`, data);
     return res.data?.data ?? res.data;
   },
   getAvailability: async (params: {

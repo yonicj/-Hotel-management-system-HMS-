@@ -388,7 +388,7 @@ export default function DashboardLayout({
           <div className="flex items-center gap-4">
             <button
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+              className="lg:hidden min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100"
               aria-label="Open sidebar"
             >
               <Menu className="w-5 h-5" />
@@ -424,7 +424,7 @@ export default function DashboardLayout({
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 p-6 md:p-8 overflow-auto print:p-0 print:overflow-visible">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 md:p-8 overflow-auto print:p-0 print:overflow-visible">{children}</main>
       </div>
     </div>
   );

@@ -63,6 +63,8 @@ export function useRoomStatusSocket(options: UseRoomStatusSocketOptions = {}) {
         queryClient.invalidateQueries({ queryKey: ['front-desk', 'in-house'] });
         queryClient.invalidateQueries({ queryKey: ['front-desk', 'arrivals'] });
         queryClient.invalidateQueries({ queryKey: ['front-desk', 'departures'] });
+        queryClient.invalidateQueries({ queryKey: ['front-desk', 'check-in-detail'] });
+        queryClient.invalidateQueries({ queryKey: ['front-desk', 'assignable-rooms'] });
       }
     };
 
@@ -104,7 +106,11 @@ export function useRoomStatusSocket(options: UseRoomStatusSocketOptions = {}) {
       queryClient.invalidateQueries({ queryKey: ['front-desk', 'in-house'] });
       queryClient.invalidateQueries({ queryKey: ['front-desk', 'arrivals'] });
       queryClient.invalidateQueries({ queryKey: ['front-desk', 'departures'] });
+      queryClient.invalidateQueries({ queryKey: ['front-desk', 'check-in-detail'] });
+      queryClient.invalidateQueries({ queryKey: ['front-desk', 'assignable-rooms'] });
       queryClient.invalidateQueries({ queryKey: ['rooms'] });
+      queryClient.invalidateQueries({ queryKey: ['housekeeping'] });
+      queryClient.invalidateQueries({ queryKey: ['maintenance'] });
 
       callbackRef.current?.(payload);
     };

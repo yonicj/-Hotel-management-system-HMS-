@@ -234,6 +234,35 @@ export default function ReservationsPage() {
   // Copied confirmation number feedback
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  // Support deep-link ?reservationId=<id> (e.g., from /maintenance affected reservations)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const targetId = params.get('reservationId');
+    if (!targetId) return;
+
+    let cancelled = false;
+    api.reservations
+      .getById(targetId)
+      .then((res) => {
+        if (cancelled || !res) return;
+        setSelectedReservation(res);
+        setModifyCheckIn(res.checkInDate ? res.checkInDate.split('T')[0] : '');
+        setModifyCheckOut(res.checkOutDate ? res.checkOutDate.split('T')[0] : '');
+        setModifyRoomId(res.roomId || '');
+        setModifySpecialRequests(res.specialRequests || '');
+        setIsModifyMode(true);
+        setIsDetailDrawerOpen(true);
+      })
+      .catch(() => {
+        // Ignore invalid or inaccessible deep-link ID
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // ---------------------------------------------------------------------------
   // Queries
   // ---------------------------------------------------------------------------
