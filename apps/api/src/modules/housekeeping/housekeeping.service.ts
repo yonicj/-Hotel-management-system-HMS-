@@ -1,41 +1,123 @@
+import { Prisma } from '@prisma/client';
+import { ROLES } from '@ehms/config';
+import { ErrorCode } from '@ehms/types';
 import { prisma } from '../../config/database';
 import { AppError } from '../../shared/utils/app-error';
-import { ErrorCode } from '@ehms/types';
 import { createPostCommitEventDispatcher } from '../../shared/events/room-status.events';
+import { hasOpenMaintenanceReport } from '../../shared/utils/availability';
 import {
   attachEffectiveStatus,
   computeRoomEffectiveStatus,
 } from '../../shared/utils/effective-status';
 import { getHotelToday } from '../../shared/utils/hotel-date';
 import { recordAuditLog, AUDIT_ACTIONS } from '../../shared/utils/audit';
-import { CreateTaskInput, UpdateTaskStatusInput } from './housekeeping.schema';
+import {
+  AssignTaskInput,
+  CreateTaskInput,
+  ListTasksQuery,
+  UpdateTaskStatusInput,
+} from './housekeeping.schema';
 
-export async function getTasks(hotelId: string, date?: string) {
-  const scheduledDate = date ? new Date(date) : (await getHotelToday(hotelId)).todayUtcDate;
+async function lockAndLoadTaskForHotel(
+  tx: Prisma.TransactionClient,
+  taskId: string,
+  hotelId: string
+) {
+  await tx.$queryRawUnsafe(
+    `SELECT "id" FROM "housekeeping_tasks" WHERE "id" = $1 FOR UPDATE`,
+    taskId
+  );
+
+  const task = await tx.housekeepingTask.findFirst({
+    where: { id: taskId, room: { hotelId } },
+    include: {
+      room: true,
+      assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
+    },
+  });
+  if (!task) {
+    throw new AppError('Task not found', 404, ErrorCode.NOT_FOUND);
+  }
+  return task;
+}
+
+export async function getTasks(
+  hotelId: string,
+  userId: string,
+  userRole: string,
+  query: ListTasksQuery = {}
+) {
+  const scheduledDate = query.date
+    ? new Date(`${query.date}T00:00:00.000Z`)
+    : (await getHotelToday(hotelId)).todayUtcDate;
+
+  const isHousekeeper = userRole === ROLES.HOUSEKEEPER;
+
   return prisma.housekeepingTask.findMany({
     where: {
       room: { hotelId },
       scheduledDate,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.taskType ? { taskType: query.taskType } : {}),
+      ...(isHousekeeper
+        ? { OR: [{ assignedTo: userId }, { assignedTo: null }] }
+        : query.assignedTo
+        ? { assignedTo: query.assignedTo }
+        : {}),
     },
     include: {
       room: { include: { roomType: true } },
-      assignedUser: { select: { id: true, firstName: true, lastName: true } },
+      assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
     },
-    orderBy: { priority: 'asc' },
+    orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
   });
 }
 
-export async function getTaskById(id: string, hotelId: string) {
+export async function getTaskById(
+  id: string,
+  hotelId: string,
+  userId?: string,
+  userRole?: string
+) {
   const task = await prisma.housekeepingTask.findFirst({
     where: { id, room: { hotelId } },
-    include: { room: true, assignedUser: true },
+    include: {
+      room: true,
+      assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
+    },
   });
   if (!task) throw new AppError('Task not found', 404, ErrorCode.NOT_FOUND);
+
+  if (
+    userRole === ROLES.HOUSEKEEPER &&
+    task.assignedTo !== null &&
+    task.assignedTo !== userId
+  ) {
+    throw new AppError(
+      'You can only view tasks assigned to you or unassigned tasks',
+      403,
+      ErrorCode.FORBIDDEN
+    );
+  }
+
   return task;
 }
 
-export async function createTask(hotelId: string, input: CreateTaskInput, userId?: string) {
+export async function createTask(
+  hotelId: string,
+  input: CreateTaskInput,
+  userId?: string,
+  userRole?: string
+) {
   const resolvedUserId = userId || input.assignedTo || 'system';
+
+  if (userRole === ROLES.HOUSEKEEPER && input.taskType === 'STAYOVER_CLEAN') {
+    throw new AppError(
+      'Only a Hotel Manager or Super Admin can create STAYOVER_CLEAN tasks',
+      403,
+      ErrorCode.FORBIDDEN
+    );
+  }
 
   return prisma.$transaction(async (tx) => {
     const room = await tx.room.findFirst({
@@ -49,10 +131,13 @@ export async function createTask(hotelId: string, input: CreateTaskInput, userId
     if (input.assignedTo) {
       const assignee = await tx.user.findFirst({
         where: { id: input.assignedTo, hotelId },
-        select: { id: true },
+        select: { id: true, isActive: true },
       });
       if (!assignee) {
         throw new AppError('Assigned user not found', 404, ErrorCode.NOT_FOUND);
+      }
+      if (!assignee.isActive) {
+        throw new AppError('Cannot assign task to an inactive staff member', 409, ErrorCode.CONFLICT);
       }
     }
 
@@ -63,9 +148,12 @@ export async function createTask(hotelId: string, input: CreateTaskInput, userId
         taskType: input.taskType as any,
         priority: (input.priority as any) ?? 'NORMAL',
         notes: input.notes,
-        scheduledDate: new Date(input.scheduledDate),
+        scheduledDate: new Date(`${input.scheduledDate}T00:00:00.000Z`),
       },
-      include: { room: true, assignedUser: true },
+      include: {
+        room: true,
+        assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
+      },
     });
 
     await recordAuditLog({
@@ -75,12 +163,15 @@ export async function createTask(hotelId: string, input: CreateTaskInput, userId
       entityType: 'HousekeepingTask',
       entityId: task.id,
       changes: {
-        roomId: task.roomId,
-        assignedTo: task.assignedTo,
-        taskType: task.taskType,
-        priority: task.priority,
-        status: task.status,
-        scheduledDate: input.scheduledDate,
+        before: null,
+        after: {
+          roomId: task.roomId,
+          assignedTo: task.assignedTo,
+          taskType: task.taskType,
+          priority: task.priority,
+          status: task.status,
+          scheduledDate: input.scheduledDate,
+        },
       },
       tx,
     });
@@ -89,29 +180,264 @@ export async function createTask(hotelId: string, input: CreateTaskInput, userId
   });
 }
 
+export async function assignTask(
+  id: string,
+  hotelId: string,
+  input: AssignTaskInput,
+  actorUserId: string
+) {
+  return prisma.$transaction(async (tx) => {
+    const task = await lockAndLoadTaskForHotel(tx, id, hotelId);
+
+    if (task.status === 'COMPLETED' || task.status === 'VERIFIED') {
+      throw new AppError(
+        `Cannot assign a task that is already ${task.status}`,
+        409,
+        ErrorCode.CONFLICT
+      );
+    }
+
+    if (input.assignedTo !== null) {
+      const assignee = await tx.user.findFirst({
+        where: { id: input.assignedTo, hotelId },
+        select: { id: true, isActive: true },
+      });
+      if (!assignee) {
+        throw new AppError('Assigned user not found', 404, ErrorCode.NOT_FOUND);
+      }
+      if (!assignee.isActive) {
+        throw new AppError('Cannot assign task to an inactive staff member', 409, ErrorCode.CONFLICT);
+      }
+    }
+
+    const updated = await tx.housekeepingTask.update({
+      where: { id },
+      data: { assignedTo: input.assignedTo },
+      include: {
+        room: { include: { roomType: true } },
+        assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
+      },
+    });
+
+    await recordAuditLog({
+      hotelId,
+      userId: actorUserId,
+      action: AUDIT_ACTIONS.HOUSEKEEPING_TASK_ASSIGNED,
+      entityType: 'HousekeepingTask',
+      entityId: id,
+      changes: {
+        before: { assignedTo: task.assignedTo },
+        after: { assignedTo: updated.assignedTo },
+      },
+      tx,
+    });
+
+    return updated;
+  });
+}
+
+export async function claimTask(id: string, hotelId: string, userId: string) {
+  return prisma.$transaction(async (tx) => {
+    const task = await lockAndLoadTaskForHotel(tx, id, hotelId);
+
+    if (task.status === 'COMPLETED' || task.status === 'VERIFIED') {
+      throw new AppError(
+        `Cannot claim a task that is already ${task.status}`,
+        409,
+        ErrorCode.CONFLICT
+      );
+    }
+
+    if (task.assignedTo !== null) {
+      throw new AppError(
+        'This task has already been claimed or assigned to another staff member',
+        409,
+        ErrorCode.CONFLICT
+      );
+    }
+
+    const updated = await tx.housekeepingTask.update({
+      where: { id },
+      data: { assignedTo: userId },
+      include: {
+        room: { include: { roomType: true } },
+        assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
+      },
+    });
+
+    await recordAuditLog({
+      hotelId,
+      userId,
+      action: AUDIT_ACTIONS.HOUSEKEEPING_TASK_CLAIMED,
+      entityType: 'HousekeepingTask',
+      entityId: id,
+      changes: {
+        before: { assignedTo: null },
+        after: { assignedTo: userId },
+      },
+      tx,
+    });
+
+    return updated;
+  });
+}
+
 export async function updateTaskStatus(
   id: string,
   hotelId: string,
   input: UpdateTaskStatusInput,
-  userId?: string
+  userId?: string,
+  userRole?: string
 ) {
-  const task = await getTaskById(id, hotelId);
-  const resolvedUserId = userId || task.assignedTo || 'system';
-
-  const data: any = { status: input.status };
-  if (input.notes) data.notes = input.notes;
-  if (input.status === 'IN_PROGRESS') data.startedAt = new Date();
-  if (input.status === 'COMPLETED' || input.status === 'VERIFIED') {
-    data.completedAt = new Date();
-  }
-
   const events = createPostCommitEventDispatcher();
 
   const updated = await prisma.$transaction(async (tx) => {
+    const task = await lockAndLoadTaskForHotel(tx, id, hotelId);
+    const resolvedUserId = userId || task.assignedTo || 'system';
+
+    if (userRole === ROLES.HOUSEKEEPER && task.assignedTo !== userId) {
+      throw new AppError(
+        'Forbidden: you can only start or complete tasks assigned to you',
+        403,
+        ErrorCode.FORBIDDEN
+      );
+    }
+
+    const now = new Date();
+    const updateData: Prisma.HousekeepingTaskUpdateInput = {
+      status: input.status,
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+    };
+
+    if (input.status === 'IN_PROGRESS') {
+      if (task.status !== 'PENDING') {
+        throw new AppError(
+          `Cannot start task from ${task.status} status`,
+          409,
+          ErrorCode.CONFLICT
+        );
+      }
+      updateData.startedAt = task.startedAt ?? now;
+
+      if (task.taskType === 'CHECKOUT_CLEAN') {
+        const prevRoomStatus = task.room.status;
+        if (prevRoomStatus !== 'CLEANING') {
+          await tx.room.update({
+            where: { id: task.roomId },
+            data: { status: 'CLEANING' },
+          });
+
+          const effectiveStatus = await computeRoomEffectiveStatus(
+            task.roomId,
+            hotelId,
+            'CLEANING',
+            tx
+          );
+
+          events.queueRoomStatusTransition({
+            hotelId,
+            roomId: task.roomId,
+            roomNumber: task.room.roomNumber,
+            previousStatus: prevRoomStatus,
+            newStatus: 'CLEANING',
+            effectiveStatus,
+            updatedBy: resolvedUserId,
+            reservationId: null,
+          });
+
+          await recordAuditLog({
+            hotelId,
+            userId: resolvedUserId,
+            action: AUDIT_ACTIONS.ROOM_STATUS_UPDATED,
+            entityType: 'Room',
+            entityId: task.roomId,
+            changes: {
+              before: { status: prevRoomStatus },
+              after: { status: 'CLEANING' },
+              reason: `CHECKOUT_CLEAN task ${id} started`,
+            },
+            tx,
+          });
+        }
+      }
+    } else if (input.status === 'COMPLETED' || input.status === 'VERIFIED') {
+      if (input.status === 'COMPLETED' && (task.status === 'COMPLETED' || task.status === 'VERIFIED')) {
+        throw new AppError(
+          `Task is already ${task.status}`,
+          409,
+          ErrorCode.CONFLICT
+        );
+      }
+      updateData.completedAt = task.completedAt ?? now;
+
+      if (task.taskType === 'CHECKOUT_CLEAN' && input.status === 'COMPLETED') {
+        if (task.room.status !== 'CLEANING') {
+          throw new AppError(
+            `Cannot complete CHECKOUT_CLEAN for room ${task.room.roomNumber}: room stored status must be CLEANING (currently ${task.room.status})`,
+            409,
+            ErrorCode.CONFLICT,
+            { roomNumber: task.room.roomNumber, currentRoomStatus: task.room.status }
+          );
+        }
+
+        const hasMaintenance = await hasOpenMaintenanceReport(tx, task.roomId);
+        if (hasMaintenance) {
+          throw new AppError(
+            `Cannot mark room ${task.room.roomNumber} AVAILABLE while an open maintenance report exists`,
+            409,
+            ErrorCode.CONFLICT,
+            { roomNumber: task.room.roomNumber, openMaintenanceReport: true }
+          );
+        }
+
+        const prevRoomStatus = task.room.status;
+        await tx.room.update({
+          where: { id: task.roomId },
+          data: { status: 'AVAILABLE' },
+        });
+
+        const effectiveStatus = await computeRoomEffectiveStatus(
+          task.roomId,
+          hotelId,
+          'AVAILABLE',
+          tx
+        );
+
+        events.queueRoomStatusTransition({
+          hotelId,
+          roomId: task.roomId,
+          roomNumber: task.room.roomNumber,
+          previousStatus: prevRoomStatus,
+          newStatus: 'AVAILABLE',
+          effectiveStatus,
+          updatedBy: resolvedUserId,
+          reservationId: null,
+        });
+
+        await recordAuditLog({
+          hotelId,
+          userId: resolvedUserId,
+          action: AUDIT_ACTIONS.ROOM_STATUS_UPDATED,
+          entityType: 'Room',
+          entityId: task.roomId,
+          changes: {
+            before: { status: prevRoomStatus },
+            after: { status: 'AVAILABLE' },
+            reason: `CHECKOUT_CLEAN task ${id} completed`,
+          },
+          tx,
+        });
+      }
+      // STAYOVER_CLEAN (and non-CHECKOUT_CLEAN tasks) never change room status
+    }
+
     const res = await tx.housekeepingTask.update({
       where: { id },
-      data,
-      include: { room: true },
+      data: updateData,
+      include: {
+        room: true,
+        assignedUser: { select: { id: true, firstName: true, lastName: true, email: true } },
+      },
     });
 
     await recordAuditLog({
@@ -121,42 +447,21 @@ export async function updateTaskStatus(
       entityType: 'HousekeepingTask',
       entityId: id,
       changes: {
-        before: { status: task.status, notes: task.notes },
-        after: { status: input.status, notes: input.notes ?? task.notes },
+        before: {
+          status: task.status,
+          notes: task.notes,
+          startedAt: task.startedAt,
+          completedAt: task.completedAt,
+        },
+        after: {
+          status: res.status,
+          notes: res.notes,
+          startedAt: res.startedAt,
+          completedAt: res.completedAt,
+        },
       },
       tx,
     });
-
-    if (input.status === 'COMPLETED' || input.status === 'VERIFIED') {
-      const prevRoomStatus = task.room.status;
-      await tx.room.update({ where: { id: task.roomId }, data: { status: 'AVAILABLE' } });
-
-      const effectiveStatus = await computeRoomEffectiveStatus(task.roomId, hotelId, 'AVAILABLE', tx);
-      events.queueRoomStatusTransition({
-        hotelId,
-        roomId: task.roomId,
-        roomNumber: res.room.roomNumber,
-        previousStatus: prevRoomStatus,
-        newStatus: 'AVAILABLE',
-        effectiveStatus,
-        updatedBy: resolvedUserId,
-        reservationId: null,
-      });
-
-      await recordAuditLog({
-        hotelId,
-        userId: resolvedUserId,
-        action: AUDIT_ACTIONS.ROOM_STATUS_UPDATED,
-        entityType: 'Room',
-        entityId: task.roomId,
-        changes: {
-          before: { status: prevRoomStatus },
-          after: { status: 'AVAILABLE' },
-          reason: `Housekeeping task ${input.status.toLowerCase()}`,
-        },
-        tx,
-      });
-    }
 
     return res;
   });
@@ -166,15 +471,26 @@ export async function updateTaskStatus(
   return updated;
 }
 
-export async function getHousekeepingBoard(hotelId: string) {
+export async function getHousekeepingBoard(
+  hotelId: string,
+  userId?: string,
+  userRole?: string
+) {
   const { todayUtcDate } = await getHotelToday(hotelId);
+  const taskFilter: Prisma.HousekeepingTaskWhereInput = {
+    scheduledDate: todayUtcDate,
+    ...(userRole === ROLES.HOUSEKEEPER && userId
+      ? { OR: [{ assignedTo: userId }, { assignedTo: null }] }
+      : {}),
+  };
+
   const rooms = await prisma.room.findMany({
     where: { hotelId },
     include: {
       roomType: true,
       floor: true,
       housekeepingTasks: {
-        where: { scheduledDate: todayUtcDate },
+        where: taskFilter,
         include: { assignedUser: { select: { id: true, firstName: true, lastName: true } } },
         orderBy: { createdAt: 'desc' },
         take: 1,

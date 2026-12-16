@@ -988,21 +988,11 @@ export async function checkOut(
         reservationId,
       });
 
-      // 5. Automatically create HousekeepingTask (reusing scheduledDate & addisDateStr from hotel-local today)
-      const housekeeper = await tx.user.findFirst({
-        where: {
-          hotelId: reservation.hotelId,
-          role: { name: ROLES.HOUSEKEEPER },
-          isActive: true,
-        },
-        select: { id: true },
-      });
-      const assignedTo = housekeeper?.id ?? null;
-
+      // 5. Automatically create unassigned HIGH-priority HousekeepingTask (reusing scheduledDate & addisDateStr from hotel-local today)
       const housekeepingTask = await tx.housekeepingTask.create({
         data: {
           roomId: reservation.roomId,
-          assignedTo,
+          assignedTo: null,
           taskType: 'CHECKOUT_CLEAN',
           status: 'PENDING',
           priority: 'HIGH',
@@ -1012,12 +1002,14 @@ export async function checkOut(
       });
 
       await recordAuditLog({
+        hotelId: reservation.hotelId,
         userId,
         action: AUDIT_ACTIONS.HOUSEKEEPING_TASK_CREATED,
         entityType: 'HousekeepingTask',
         entityId: housekeepingTask.id,
         changes: {
           roomId: reservation.roomId,
+          assignedTo: null,
           taskType: 'CHECKOUT_CLEAN',
           priority: 'HIGH',
           scheduledDate: addisDateStr,
@@ -2294,19 +2286,10 @@ export async function moveRoom(
         data: { status: 'DIRTY' },
       });
 
-      const housekeeper = await tx.user.findFirst({
-        where: {
-          hotelId,
-          role: { name: ROLES.HOUSEKEEPER },
-          isActive: true,
-        },
-        select: { id: true },
-      });
-
       const housekeepingTask = await tx.housekeepingTask.create({
         data: {
           roomId: fromRoom.id,
-          assignedTo: housekeeper?.id ?? null,
+          assignedTo: null,
           taskType: 'CHECKOUT_CLEAN',
           status: 'PENDING',
           priority: 'HIGH',

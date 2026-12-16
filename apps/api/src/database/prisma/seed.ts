@@ -146,10 +146,10 @@ async function main() {
     });
   }
 
-  // 4. Housekeeper: rooms read/update, housekeeping read/create/update, maintenance read/create/update
+  // 4. Housekeeper: rooms read, housekeeping read/create/update, maintenance read/create/update
+  // Housekeepers change room status strictly via housekeeping task transitions (no direct rooms:update)
   const housekeeperPerms = [
     PERMISSIONS.ROOMS_READ,
-    PERMISSIONS.ROOMS_UPDATE,
     PERMISSIONS.HOUSEKEEPING_READ,
     PERMISSIONS.HOUSEKEEPING_CREATE,
     PERMISSIONS.HOUSEKEEPING_UPDATE,

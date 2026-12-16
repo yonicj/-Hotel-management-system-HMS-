@@ -210,7 +210,6 @@ export async function seedTestBaseline(client: PrismaClient = defaultPrisma) {
       ROLES.HOUSEKEEPER,
       [
         PERMISSIONS.ROOMS_READ,
-        PERMISSIONS.ROOMS_UPDATE,
         PERMISSIONS.HOUSEKEEPING_READ,
         PERMISSIONS.HOUSEKEEPING_CREATE,
         PERMISSIONS.HOUSEKEEPING_UPDATE,
