@@ -35,6 +35,7 @@ export function HotelSettingsSection() {
   const [checkInTime, setCheckInTime] = useState('14:00');
   const [checkOutTime, setCheckOutTime] = useState('12:00');
   const [pendingHoldHours, setPendingHoldHours] = useState('24');
+  const [goLiveDate, setGoLiveDate] = useState('');
 
   const [cancellationFreeHours, setCancellationFreeHours] = useState('24');
   const [cancellationFeeType, setCancellationFeeType] =
@@ -64,6 +65,7 @@ export function HotelSettingsSection() {
     setCheckInTime(hotel.checkInTime || '14:00');
     setCheckOutTime(hotel.checkOutTime || '12:00');
     setPendingHoldHours(String(hotel.pendingHoldHours ?? 24));
+    setGoLiveDate(hotel.goLiveDate || '');
     setCancellationFreeHours(String(hotel.cancellationFreeHours ?? 24));
     setCancellationFeeType(
       (hotel.cancellationFeeType as CancellationOrNoShowFeeType) || 'FIRST_NIGHT'
@@ -91,6 +93,7 @@ export function HotelSettingsSection() {
         checkInTime,
         checkOutTime,
         pendingHoldHours: Number(pendingHoldHours),
+        goLiveDate: goLiveDate.trim() ? goLiveDate.trim() : null,
         cancellationFreeHours: Number(cancellationFreeHours),
         cancellationFeeType,
         cancellationFeeValue: Number(cancellationFeeValue),
@@ -271,7 +274,7 @@ export function HotelSettingsSection() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label htmlFor="hotel-checkin" className="block text-xs font-semibold text-slate-700 mb-1">
               Check-In Time (HH:mm)
@@ -316,6 +319,22 @@ export function HotelSettingsSection() {
             />
             <span className="text-[11px] text-slate-500 mt-1 block">
               New PENDING holds expire after {pendingHoldHours || 24} hours.
+            </span>
+          </div>
+
+          <div>
+            <label htmlFor="hotel-go-live-date" className="block text-xs font-semibold text-slate-700 mb-1">
+              Night Audit Go-Live Date
+            </label>
+            <input
+              id="hotel-go-live-date"
+              type="date"
+              value={goLiveDate}
+              onChange={(e) => setGoLiveDate(e.target.value)}
+              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
+            />
+            <span className="text-[11px] text-slate-500 mt-1 block">
+              First sequential night audit date if no prior completed audit exists.
             </span>
           </div>
         </div>

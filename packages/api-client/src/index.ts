@@ -19,6 +19,7 @@ export * from './users.api';
 export * from './roles.api';
 export * from './housekeeping.api';
 export * from './maintenance.api';
+export * from './night-audit.api';
 
 import { AxiosInstance } from 'axios';
 import { createAuthApi } from './auth.api';
@@ -41,6 +42,7 @@ import { createUsersApi } from './users.api';
 import { createRolesApi } from './roles.api';
 import { createHousekeepingApi } from './housekeeping.api';
 import { createMaintenanceApi } from './maintenance.api';
+import { createNightAuditApi } from './night-audit.api';
 
 export function createEhmsApi(client: AxiosInstance) {
   return {
@@ -65,6 +67,7 @@ export function createEhmsApi(client: AxiosInstance) {
     roles: createRolesApi(client),
     housekeeping: createHousekeepingApi(client),
     maintenance: createMaintenanceApi(client),
+    nightAudit: createNightAuditApi(client),
   };
 }
 

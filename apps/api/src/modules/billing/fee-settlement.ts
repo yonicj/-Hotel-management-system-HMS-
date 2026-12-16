@@ -104,6 +104,7 @@ export async function settleReservationFeeInTx(
     applyFee: boolean;
     userId: string;
     timezone: string;
+    businessDateStr?: string;
   }
 ) {
   let openFolio = await tx.folio.findFirst({
@@ -159,8 +160,9 @@ export async function settleReservationFeeInTx(
     }
 
     if (baseFee.greaterThan(0)) {
-      const hotelTodayStr = todayInHotelTz(params.timezone || 'Africa/Addis_Ababa');
-      const businessDate = new Date(`${hotelTodayStr}T00:00:00.000Z`);
+      const effectiveBusinessDateStr =
+        params.businessDateStr || todayInHotelTz(params.timezone || 'Africa/Addis_Ababa');
+      const businessDate = new Date(`${effectiveBusinessDateStr}T00:00:00.000Z`);
       const posted = await postChargeWithTaxesInTx(tx, {
         folioId: openFolio.id,
         hotelId: params.reservation.hotelId,
@@ -186,9 +188,11 @@ export async function settleReservationFeeInTx(
   });
 
   let totalBalance = new Decimal(0);
+  let totalDepositsPaid = new Decimal(0);
   for (const f of allOpenFolios) {
-    const { balance } = calculateFolioBalance(f);
-    totalBalance = totalBalance.plus(balance);
+    const ledger = calculateFolioBalance(f);
+    totalBalance = totalBalance.plus(ledger.balance);
+    totalDepositsPaid = totalDepositsPaid.plus(ledger.totalPayments).minus(ledger.totalRefunds);
   }
 
   let closedFolio = false;
@@ -219,6 +223,7 @@ export async function settleReservationFeeInTx(
   return {
     feeNetAmount,
     feeTotalWithTax,
+    depositPaid: roundMoney(totalDepositsPaid),
     balance: roundMoney(totalBalance),
     folioStatus: closedFolio ? 'CLOSED' : allOpenFolios.length > 0 ? 'OPEN' : 'CLOSED',
   };

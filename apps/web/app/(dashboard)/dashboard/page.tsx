@@ -1,8 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/stores/auth.store';
-import { StatusPill, DataTable, Column, SlideOverDrawer, Button } from '@ehms/ui';
+import { StatusPill, DataTable, Column, SlideOverDrawer, Button, useToast } from '@ehms/ui';
+import type { NightAuditLogItem } from '@ehms/api-client';
+import { api, isApiClientError } from '@/lib/api-client';
 import {
   BedDouble,
   Users,
@@ -10,7 +13,16 @@ import {
   CalendarCheck,
   TrendingUp,
   Eye,
+  AlertTriangle,
+  MoonStar,
+  Play,
 } from 'lucide-react';
+
+function formatEtb(value: number | string | undefined | null): string {
+  const num = Number(value ?? 0);
+  if (Number.isNaN(num)) return '0.00 ETB';
+  return `${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB`;
+}
 
 interface RoomPreview {
   id: string;
@@ -33,8 +45,64 @@ const SAMPLE_ROOMS: RoomPreview[] = [
 
 export default function DashboardPage() {
   const user = useAuthStore((s) => s.user);
+  const queryClient = useQueryClient();
+  const toast = useToast();
   const [selectedRoom, setSelectedRoom] = useState<RoomPreview | null>(null);
   const [search, setSearch] = useState('');
+  const [lastRunResult, setLastRunResult] = useState<NightAuditLogItem | null>(null);
+
+  const isSuperAdmin = user?.role === 'Super Admin' || user?.role === 'SUPER_ADMIN';
+  const canReadNightAudit =
+    isSuperAdmin || Boolean(user?.permissions?.includes('night_audit:read'));
+  const canRunNightAudit =
+    isSuperAdmin || Boolean(user?.permissions?.includes('night_audit:create'));
+  const canReadFrontDesk =
+    isSuperAdmin || Boolean(user?.permissions?.includes('front_desk:read'));
+
+  const { data: nightAuditStatus } = useQuery({
+    queryKey: ['night-audit', 'status'],
+    queryFn: () => api.nightAudit.getStatus(),
+    enabled: canReadNightAudit,
+  });
+
+  const { data: frontDeskSummary } = useQuery({
+    queryKey: ['front-desk', 'summary'],
+    queryFn: () => api.frontDesk.getSummary(),
+    enabled: canReadFrontDesk,
+  });
+
+  const pendingAuditDate =
+    nightAuditStatus?.nextPendingAuditDate ?? frontDeskSummary?.oldestUnauditedNightDate ?? null;
+  const auditPending =
+    Boolean(nightAuditStatus?.auditPending) || Boolean(pendingAuditDate);
+
+  const runNightAuditMutation = useMutation({
+    mutationFn: (auditDate?: string) => api.nightAudit.run(auditDate),
+    onSuccess: (result) => {
+      setLastRunResult(result);
+      queryClient.invalidateQueries({ queryKey: ['night-audit'] });
+      queryClient.invalidateQueries({ queryKey: ['front-desk', 'summary'] });
+      if (result.status === 'COMPLETED_WITH_ERRORS') {
+        toast.warning(
+          `Audit ${result.auditDate} finished with ${result.details?.errors?.length ?? 1} reservation error(s). Retry once resolved.`,
+          'Night Audit Completed With Errors'
+        );
+      } else {
+        toast.success(`Night audit for ${result.auditDate} completed.`, 'Night Audit Complete');
+      }
+    },
+    onError: (err) => {
+      const msg = isApiClientError(err) ? err.message : 'Unable to run night audit.';
+      toast.error(msg, 'Night Audit Failed');
+    },
+  });
+
+  const activeAuditSummary =
+    lastRunResult ??
+    (nightAuditStatus?.nextAuditLog?.status === 'COMPLETED_WITH_ERRORS'
+      ? nightAuditStatus.nextAuditLog
+      : nightAuditStatus?.lastCompletedAudit) ??
+    null;
 
   const filteredRooms = SAMPLE_ROOMS.filter(
     (r) =>
@@ -125,6 +193,121 @@ export default function DashboardPage() {
           </span>
         </div>
       </div>
+
+      {/* Night Audit Pending Banner & Manual Trigger */}
+      {(canReadNightAudit || canReadFrontDesk) && (auditPending || activeAuditSummary) && (
+        <div
+          className={`rounded-2xl border p-5 shadow-sm space-y-4 ${
+            auditPending
+              ? 'bg-amber-50/90 border-amber-200'
+              : 'bg-white border-slate-200'
+          }`}
+          data-testid="night-audit-banner"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`p-2.5 rounded-xl border ${
+                  auditPending
+                    ? 'bg-amber-100 text-amber-700 border-amber-200'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                }`}
+              >
+                {auditPending ? (
+                  <AlertTriangle className="w-5 h-5" />
+                ) : (
+                  <MoonStar className="w-5 h-5" />
+                )}
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  {auditPending && pendingAuditDate
+                    ? `Audit pending for ${pendingAuditDate}`
+                    : `Night audits up to date${
+                        nightAuditStatus?.lastCompletedAuditDate
+                          ? ` (last completed: ${nightAuditStatus.lastCompletedAuditDate})`
+                          : ''
+                      }`}
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Manual trigger only: posts scheduled room nights, taxes, and marks arrived un-checked-in bookings as no-show.
+                </p>
+              </div>
+            </div>
+
+            {canRunNightAudit && auditPending && pendingAuditDate && (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={runNightAuditMutation.isPending}
+                onClick={() => runNightAuditMutation.mutate(pendingAuditDate)}
+              >
+                <Play className="w-3.5 h-3.5 mr-1.5" />
+                {runNightAuditMutation.isPending
+                  ? `Running (${pendingAuditDate})...`
+                  : `Run Night Audit (${pendingAuditDate})`}
+              </Button>
+            )}
+          </div>
+
+          {canReadNightAudit && activeAuditSummary?.details && (
+            <div className="space-y-3 pt-3 border-t border-slate-200/70">
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
+                <div className="bg-white/90 rounded-xl border border-slate-200 p-3">
+                  <div className="text-slate-500">Audit Date ({activeAuditSummary.status})</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {activeAuditSummary.auditDate}
+                  </div>
+                </div>
+                <div className="bg-white/90 rounded-xl border border-slate-200 p-3">
+                  <div className="text-slate-500">Rooms Occupied</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {activeAuditSummary.details.roomsOccupied ??
+                      activeAuditSummary.totalRoomsOccupied}
+                  </div>
+                </div>
+                <div className="bg-white/90 rounded-xl border border-slate-200 p-3">
+                  <div className="text-slate-500">Room Revenue (Net)</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {formatEtb(activeAuditSummary.details.roomRevenueNet)}
+                  </div>
+                </div>
+                <div className="bg-white/90 rounded-xl border border-slate-200 p-3">
+                  <div className="text-slate-500">Taxes Posted</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {formatEtb(activeAuditSummary.details.taxes)}
+                  </div>
+                </div>
+                <div className="bg-white/90 rounded-xl border border-slate-200 p-3">
+                  <div className="text-slate-500">No-Shows / Overstays</div>
+                  <div className="font-bold text-slate-900 mt-0.5">
+                    {activeAuditSummary.details.noShows?.count ?? 0} /{' '}
+                    {activeAuditSummary.details.overstays?.count ?? 0}
+                  </div>
+                </div>
+              </div>
+
+              {activeAuditSummary.details.openShiftsWarning && (
+                <div className="rounded-xl bg-amber-100/80 border border-amber-300 px-3.5 py-2 text-xs font-medium text-amber-900">
+                  Warning: {activeAuditSummary.details.openShiftsWarning}
+                </div>
+              )}
+
+              {activeAuditSummary.details.errors &&
+                activeAuditSummary.details.errors.length > 0 && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-800 space-y-1">
+                    <div className="font-bold">Reservation Errors (retry after fixing):</div>
+                    {activeAuditSummary.details.errors.map((err, idx) => (
+                      <div key={`${err.reservationId}-${idx}`}>
+                        {err.confirmationNumber || err.reservationId} ({err.step}): {err.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

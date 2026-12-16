@@ -24,6 +24,7 @@ export interface HotelProfile {
   checkInTime: string;
   checkOutTime: string;
   pendingHoldHours: number;
+  goLiveDate?: string | null;
 }
 
 export type UpdateHotelPayload = Partial<{
@@ -47,6 +48,7 @@ export type UpdateHotelPayload = Partial<{
   checkInTime: string;
   checkOutTime: string;
   pendingHoldHours: number;
+  goLiveDate: string | null;
 }>;
 
 export const createHotelsApi = (client: AxiosInstance) => ({
