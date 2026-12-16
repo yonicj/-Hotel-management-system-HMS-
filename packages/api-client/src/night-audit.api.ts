@@ -72,6 +72,39 @@ export interface NightAuditLogItem {
   completedAt?: string | null;
 }
 
+export interface NightAuditPreChecks {
+  targetAuditDate: string;
+  openShiftsCount: number;
+  openShifts: Array<{
+    id: string;
+    userId: string;
+    staffName: string;
+    staffEmail: string | null;
+    openedAt: string;
+    openingFloat: number;
+  }>;
+  overstaysCount: number;
+  overstays: Array<{
+    reservationId: string;
+    confirmationNumber: string;
+    roomNumber: string | null;
+    guestName: string | null;
+    checkInDate: string;
+    checkOutDate: string;
+  }>;
+  unconfirmedArrivalsCount: number;
+  unconfirmedArrivals: Array<{
+    reservationId: string;
+    confirmationNumber: string;
+    status: string;
+    roomNumber: string | null;
+    roomTypeName: string | null;
+    guestName: string | null;
+    checkInDate: string;
+    checkOutDate: string;
+  }>;
+}
+
 export interface NightAuditStatusResponse {
   hotelToday: string;
   goLiveDate: string | null;
@@ -82,6 +115,7 @@ export interface NightAuditStatusResponse {
   pendingMessage: string | null;
   todayAuditLog: NightAuditLogItem | null;
   nextAuditLog: NightAuditLogItem | null;
+  preChecks?: NightAuditPreChecks;
 }
 
 export const createNightAuditApi = (client: AxiosInstance) => ({

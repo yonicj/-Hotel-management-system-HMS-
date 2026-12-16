@@ -118,6 +118,101 @@ export async function getNightAuditStatus(hotelId: string) {
     ? logs.find((l) => formatDateOnly(l.auditDate) === nextPendingAuditDate) ?? null
     : null;
 
+  const preCheckDateStr = nextPendingAuditDate ?? todayDateStr;
+  const preCheckDateObj = new Date(`${preCheckDateStr}T00:00:00.000Z`);
+
+  const [openShiftRows, overstayRows, unconfirmedArrivalRows] = await Promise.all([
+    prisma.cashierShift.findMany({
+      where: { hotelId, status: 'OPEN' },
+      select: {
+        id: true,
+        userId: true,
+        openedAt: true,
+        openingFloat: true,
+        user: { select: { firstName: true, lastName: true, email: true } },
+      },
+      orderBy: { openedAt: 'asc' },
+    }),
+    prisma.reservation.findMany({
+      where: {
+        hotelId,
+        status: 'CHECKED_IN',
+        checkInDate: { lte: preCheckDateObj },
+        checkOutDate: { lte: preCheckDateObj },
+      },
+      select: {
+        id: true,
+        confirmationNumber: true,
+        checkInDate: true,
+        checkOutDate: true,
+        room: { select: { roomNumber: true } },
+        reservationGuests: {
+          where: { isPrimary: true },
+          take: 1,
+          select: { guest: { select: { firstName: true, lastName: true } } },
+        },
+      },
+      orderBy: { checkOutDate: 'asc' },
+    }),
+    prisma.reservation.findMany({
+      where: {
+        hotelId,
+        status: { in: ['PENDING', 'CONFIRMED'] },
+        checkInDate: { lte: preCheckDateObj },
+      },
+      select: {
+        id: true,
+        confirmationNumber: true,
+        status: true,
+        checkInDate: true,
+        checkOutDate: true,
+        room: { select: { roomNumber: true } },
+        roomType: { select: { name: true } },
+        reservationGuests: {
+          where: { isPrimary: true },
+          take: 1,
+          select: { guest: { select: { firstName: true, lastName: true } } },
+        },
+      },
+      orderBy: { checkInDate: 'asc' },
+    }),
+  ]);
+
+  const openShifts = openShiftRows.map((s) => ({
+    id: s.id,
+    userId: s.userId,
+    staffName: s.user ? `${s.user.firstName} ${s.user.lastName}`.trim() : 'Staff',
+    staffEmail: s.user?.email ?? null,
+    openedAt: s.openedAt.toISOString(),
+    openingFloat: roundMoney(new Decimal(s.openingFloat.toString())),
+  }));
+
+  const overstays = overstayRows.map((r) => {
+    const g = r.reservationGuests[0]?.guest;
+    return {
+      reservationId: r.id,
+      confirmationNumber: r.confirmationNumber,
+      roomNumber: r.room?.roomNumber ?? null,
+      guestName: g ? `${g.firstName} ${g.lastName}`.trim() : null,
+      checkInDate: formatDateOnly(r.checkInDate),
+      checkOutDate: formatDateOnly(r.checkOutDate),
+    };
+  });
+
+  const unconfirmedArrivals = unconfirmedArrivalRows.map((r) => {
+    const g = r.reservationGuests[0]?.guest;
+    return {
+      reservationId: r.id,
+      confirmationNumber: r.confirmationNumber,
+      status: r.status,
+      roomNumber: r.room?.roomNumber ?? null,
+      roomTypeName: r.roomType?.name ?? null,
+      guestName: g ? `${g.firstName} ${g.lastName}`.trim() : null,
+      checkInDate: formatDateOnly(r.checkInDate),
+      checkOutDate: formatDateOnly(r.checkOutDate),
+    };
+  });
+
   return {
     hotelToday: todayDateStr,
     goLiveDate: goLiveDateStr,
@@ -128,6 +223,15 @@ export async function getNightAuditStatus(hotelId: string) {
     pendingMessage: nextPendingAuditDate ? `Audit pending for ${nextPendingAuditDate}` : null,
     todayAuditLog: todayAuditLog ? serializeAuditLog(todayAuditLog) : null,
     nextAuditLog: nextAuditLog ? serializeAuditLog(nextAuditLog) : null,
+    preChecks: {
+      targetAuditDate: preCheckDateStr,
+      openShiftsCount: openShifts.length,
+      openShifts,
+      overstaysCount: overstays.length,
+      overstays,
+      unconfirmedArrivalsCount: unconfirmedArrivals.length,
+      unconfirmedArrivals,
+    },
   };
 }
 

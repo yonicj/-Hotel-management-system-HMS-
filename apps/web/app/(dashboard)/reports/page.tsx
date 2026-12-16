@@ -11,16 +11,16 @@ import {
   Coins,
   Download,
   FileSpreadsheet,
+  Printer,
   Receipt,
   ShieldAlert,
-  TrendingUp,
   Wallet,
 } from 'lucide-react';
 import { Button, StatusPill, useToast } from '@ehms/ui';
 import { useAuthStore } from '@/stores/auth.store';
 import { api, isApiClientError } from '@/lib/api-client';
 
-type ReportTab = 'occupancy' | 'revenue' | 'tax' | 'cashier-shifts' | 'balances' | 'visitor-register';
+type ReportTab = 'occupancy-revenue' | 'tax' | 'visitor-register' | 'cashier-shifts' | 'balances';
 
 function todayIsoLocal(): string {
   const d = new Date();
@@ -38,7 +38,10 @@ function formatEtb(value: number | string | null | undefined): string {
   if (value === null || value === undefined) return '—';
   const num = Number(value);
   if (Number.isNaN(num)) return '0.00 ETB';
-  return `${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB`;
+  return `${num.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ETB`;
 }
 
 function downloadCsvFile(filename: string, csvContent: string) {
@@ -60,11 +63,11 @@ export default function ReportsPage() {
   const initialTo = useMemo(() => todayIsoLocal(), []);
   const initialFrom = useMemo(() => addDaysIso(initialTo, -29), [initialTo]);
 
-  const [activeTab, setActiveTab] = useState<ReportTab>('occupancy');
+  const [activeTab, setActiveTab] = useState<ReportTab>('occupancy-revenue');
   const [fromDate, setFromDate] = useState(initialFrom);
   const [toDate, setToDate] = useState(initialTo);
   const [shiftStatus, setShiftStatus] = useState<'ALL' | 'OPEN' | 'CLOSED'>('ALL');
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<string | null>(null);
 
   const isSuperAdmin = user?.role === 'Super Admin' || user?.role === 'SUPER_ADMIN';
   const canReadReports =
@@ -78,19 +81,25 @@ export default function ReportsPage() {
   const occupancyQuery = useQuery({
     queryKey: ['reports', 'occupancy', dateParams],
     queryFn: () => api.reports.getOccupancy(dateParams),
-    enabled: canReadReports && activeTab === 'occupancy',
+    enabled: canReadReports && activeTab === 'occupancy-revenue',
   });
 
   const revenueQuery = useQuery({
     queryKey: ['reports', 'revenue', dateParams],
     queryFn: () => api.reports.getRevenue(dateParams),
-    enabled: canReadReports && activeTab === 'revenue',
+    enabled: canReadReports && activeTab === 'occupancy-revenue',
   });
 
   const taxQuery = useQuery({
     queryKey: ['reports', 'tax', dateParams],
     queryFn: () => api.reports.getTax(dateParams),
     enabled: canReadReports && activeTab === 'tax',
+  });
+
+  const visitorRegisterQuery = useQuery({
+    queryKey: ['reports', 'visitor-register', dateParams],
+    queryFn: () => api.reports.getVisitorRegister(dateParams),
+    enabled: canReadReports && activeTab === 'visitor-register',
   });
 
   const cashCountsQuery = useQuery({
@@ -109,34 +118,36 @@ export default function ReportsPage() {
     enabled: canReadReports && activeTab === 'balances',
   });
 
-  const visitorRegisterQuery = useQuery({
-    queryKey: ['reports', 'visitor-register', dateParams],
-    queryFn: () => api.reports.getVisitorRegister(dateParams),
-    enabled: canReadReports && activeTab === 'visitor-register',
-  });
-
-  const handleExportCsv = async () => {
+  const handleExportCsv = async (
+    targetReport:
+      | 'occupancy'
+      | 'revenue'
+      | 'tax'
+      | 'visitor-register'
+      | 'cashier-shifts'
+      | 'balances'
+  ) => {
     try {
-      setExporting(true);
+      setExporting(targetReport);
       const params: Record<string, string | undefined> =
-        activeTab === 'balances'
+        targetReport === 'balances'
           ? {}
-          : activeTab === 'cashier-shifts'
+          : targetReport === 'cashier-shifts'
           ? {
               ...dateParams,
               status: shiftStatus === 'ALL' ? undefined : shiftStatus,
             }
           : dateParams;
 
-      const csv = await api.reports.exportCsv(activeTab, params);
-      const suffix = activeTab === 'balances' ? 'snapshot' : `${fromDate}-to-${toDate}`;
-      downloadCsvFile(`${activeTab}-report-${suffix}.csv`, csv);
+      const csv = await api.reports.exportCsv(targetReport, params);
+      const suffix = targetReport === 'balances' ? 'snapshot' : `${fromDate}-to-${toDate}`;
+      downloadCsvFile(`${targetReport}-report-${suffix}.csv`, csv);
       toast.success('CSV export downloaded.', 'Export Ready');
     } catch (err) {
       const msg = isApiClientError(err) ? err.message : 'Unable to export report CSV.';
       toast.error(msg, 'Export Failed');
     } finally {
-      setExporting(false);
+      setExporting(null);
     }
   };
 
@@ -146,31 +157,40 @@ export default function ReportsPage() {
         <ShieldAlert className="w-8 h-8 text-amber-500 mx-auto" />
         <h1 className="text-lg font-bold text-slate-900">Reports Access Restricted</h1>
         <p className="text-sm text-slate-500 max-w-md mx-auto">
-          Financial and operational reports require the <code className="px-1.5 py-0.5 rounded bg-slate-100">reports:read</code> permission (Accountant, Hotel Manager, or Super Admin).
+          Financial and operational reports require the{' '}
+          <code className="px-1.5 py-0.5 rounded bg-slate-100">reports:read</code> permission
+          (Accountant, Hotel Manager, or Super Admin).
         </p>
       </div>
     );
   }
 
   const tabs: Array<{ id: ReportTab; label: string; icon: React.ReactNode }> = [
-    { id: 'occupancy', label: 'Occupancy & ADR', icon: <BarChart3 className="w-4 h-4" /> },
-    { id: 'revenue', label: 'Revenue Ledger', icon: <TrendingUp className="w-4 h-4" /> },
-    { id: 'tax', label: 'Tax Reconciliation', icon: <Receipt className="w-4 h-4" /> },
-    { id: 'cashier-shifts', label: 'Cash Counts', icon: <Coins className="w-4 h-4" /> },
-    { id: 'balances', label: 'Guest Balances', icon: <Wallet className="w-4 h-4" /> },
-    { id: 'visitor-register', label: 'Visitor Register', icon: <ClipboardList className="w-4 h-4" /> },
+    {
+      id: 'occupancy-revenue',
+      label: 'Occupancy & Revenue',
+      icon: <BarChart3 className="w-4 h-4" />,
+    },
+    { id: 'tax', label: 'Tax & VAT', icon: <Receipt className="w-4 h-4" /> },
+    {
+      id: 'visitor-register',
+      label: 'Visitor Register',
+      icon: <ClipboardList className="w-4 h-4" />,
+    },
+    { id: 'cashier-shifts', label: 'Cashier Shifts', icon: <Coins className="w-4 h-4" /> },
+    { id: 'balances', label: 'Balances', icon: <Wallet className="w-4 h-4" /> },
   ];
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-2 border-b border-slate-200">
+      {/* Header & Controls (hidden during print) */}
+      <div className="print:hidden flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-2 border-b border-slate-200">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
             Financial & Operational Reports
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            SQL ledger aggregations in ETB with audit reconciliation and CSV export.
+            SQL ledger aggregations in ETB with audit reconciliation, print sheets, and CSV exports.
           </p>
         </div>
 
@@ -213,52 +233,55 @@ export default function ReportsPage() {
             </select>
           )}
 
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={exporting}
-            onClick={handleExportCsv}
-          >
-            <Download className="w-4 h-4 mr-1.5" />
-            {exporting ? 'Exporting...' : 'Export CSV'}
-          </Button>
+          {activeTab === 'occupancy-revenue' ? (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={exporting !== null}
+                onClick={() => handleExportCsv('occupancy')}
+              >
+                <Download className="w-4 h-4 mr-1.5" />
+                {exporting === 'occupancy' ? 'Exporting...' : 'Occupancy CSV'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={exporting !== null}
+                onClick={() => handleExportCsv('revenue')}
+              >
+                <Download className="w-4 h-4 mr-1.5" />
+                {exporting === 'revenue' ? 'Exporting...' : 'Revenue CSV'}
+              </Button>
+            </>
+          ) : (
+            <>
+              {activeTab === 'visitor-register' && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => window.print()}
+                >
+                  <Printer className="w-4 h-4 mr-1.5" />
+                  Print Register
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={exporting !== null}
+                onClick={() => handleExportCsv(activeTab)}
+              >
+                <Download className="w-4 h-4 mr-1.5" />
+                {exporting ? 'Exporting...' : 'Export CSV'}
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Accounting Definitions Banner */}
-      <div
-        className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2"
-        data-testid="report-definitions"
-      >
-        <div className="flex items-center gap-2 text-xs font-bold text-slate-800 uppercase tracking-wider">
-          <BookOpen className="w-4 h-4 text-emerald-600" />
-          Metric Definitions & Ledger Rules
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs text-slate-600">
-          <div className="bg-white rounded-xl border border-slate-200/80 p-3">
-            <span className="font-semibold text-slate-900 block">Occupancy %</span>
-            Room nights sold ÷ room nights available (excluding{' '}
-            <code className="text-[11px] bg-slate-100 px-1 rounded">OUT_OF_SERVICE</code> rooms).
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200/80 p-3">
-            <span className="font-semibold text-slate-900 block">ADR</span>
-            Room revenue (net of tax) ÷ room nights sold.
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200/80 p-3">
-            <span className="font-semibold text-slate-900 block">RevPAR</span>
-            Room revenue (net of tax) ÷ room nights available.
-          </div>
-          <div className="bg-white rounded-xl border border-slate-200/80 p-3">
-            <span className="font-semibold text-slate-900 block">Revenue Source</span>
-            Derived strictly from ledger <code className="text-[11px] bg-slate-100 px-1 rounded">folio_charges</code> by{' '}
-            <code className="text-[11px] bg-slate-100 px-1 rounded">businessDate</code>, never{' '}
-            <code className="text-[11px] bg-slate-100 px-1 rounded">reservation.totalAmount</code>.
-          </div>
-        </div>
-      </div>
-
-      {/* Report Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+      {/* Report Tabs (hidden during print) */}
+      <div className="print:hidden flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
           return (
@@ -279,217 +302,230 @@ export default function ReportsPage() {
         })}
       </div>
 
-      {/* 1. OCCUPANCY REPORT */}
-      {activeTab === 'occupancy' && (
-        <div className="space-y-5">
-          {occupancyQuery.isLoading ? (
-            <div className="h-48 rounded-2xl bg-white border border-slate-200 animate-pulse" />
-          ) : occupancyQuery.data ? (
-            <>
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-                <StatCard
-                  label="Occupancy %"
-                  value={`${occupancyQuery.data.summary.occupancyPercent.toFixed(2)}%`}
-                  sub={`${occupancyQuery.data.summary.totalRoomNightsSold} / ${occupancyQuery.data.summary.totalRoomNightsAvailable} room nights`}
-                />
-                <StatCard
-                  label="Room Nights Sold"
-                  value={String(occupancyQuery.data.summary.totalRoomNightsSold)}
-                  sub={`${occupancyQuery.data.summary.activeRoomsCount} sellable rooms/day`}
-                />
-                <StatCard
-                  label="Room Revenue (Net)"
-                  value={formatEtb(occupancyQuery.data.summary.totalRoomRevenueNet)}
-                  sub={`${occupancyQuery.data.summary.daysCount} days`}
-                />
-                <StatCard
-                  label="ADR"
-                  value={formatEtb(occupancyQuery.data.summary.adr)}
-                  sub="Room Rev Net ÷ Sold"
-                />
-                <StatCard
-                  label="RevPAR"
-                  value={formatEtb(occupancyQuery.data.summary.revpar)}
-                  sub="Room Rev Net ÷ Available"
-                />
+      {/* 1. OCCUPANCY & REVENUE TAB (with Formula Definitions shown) */}
+      {activeTab === 'occupancy-revenue' && (
+        <div className="space-y-6">
+          {/* KPI Formula Definitions */}
+          <div
+            className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2"
+            data-testid="report-definitions"
+          >
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-800 uppercase tracking-wider">
+              <BookOpen className="w-4 h-4 text-emerald-600" />
+              Formula Definitions & Ledger Rules
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs text-slate-600">
+              <div className="bg-white rounded-xl border border-slate-200/80 p-3">
+                <span className="font-semibold text-slate-900 block">Occupancy %</span>
+                Room nights sold ÷ room nights available (rooms in{' '}
+                <code className="text-[11px] bg-slate-100 px-1 rounded">OUT_OF_SERVICE</code> are
+                excluded).
               </div>
+              <div className="bg-white rounded-xl border border-slate-200/80 p-3">
+                <span className="font-semibold text-slate-900 block">ADR</span>
+                Room revenue (net of tax) ÷ room nights sold.
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200/80 p-3">
+                <span className="font-semibold text-slate-900 block">RevPAR</span>
+                Room revenue (net of tax) ÷ room nights available.
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200/80 p-3">
+                <span className="font-semibold text-slate-900 block">Revenue Source</span>
+                Derived strictly from the ledger (
+                <code className="text-[11px] bg-slate-100 px-1 rounded">folio_charges</code> by{' '}
+                <code className="text-[11px] bg-slate-100 px-1 rounded">businessDate</code>), never{' '}
+                <code className="text-[11px] bg-slate-100 px-1 rounded">
+                  reservation.totalAmount
+                </code>
+                .
+              </div>
+            </div>
+          </div>
 
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <tr>
-                      <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3 text-right">Rooms Sold</th>
-                      <th className="px-4 py-3 text-right">Rooms Available</th>
-                      <th className="px-4 py-3 text-right">Occupancy %</th>
-                      <th className="px-4 py-3 text-right">Room Rev (Net)</th>
-                      <th className="px-4 py-3 text-right">ADR</th>
-                      <th className="px-4 py-3 text-right">RevPAR</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {occupancyQuery.data.daily.map((row) => (
-                      <tr key={row.date} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-2.5 font-medium text-slate-900">{row.date}</td>
-                        <td className="px-4 py-2.5 text-right">{row.roomsSold}</td>
-                        <td className="px-4 py-2.5 text-right">{row.roomsAvailable}</td>
-                        <td className="px-4 py-2.5 text-right font-semibold text-emerald-700">
-                          {row.occupancyPercent.toFixed(2)}%
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-medium">{formatEtb(row.roomRevenueNet)}</td>
-                        <td className="px-4 py-2.5 text-right">{formatEtb(row.adr)}</td>
-                        <td className="px-4 py-2.5 text-right">{formatEtb(row.revpar)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+          {occupancyQuery.isLoading || revenueQuery.isLoading ? (
+            <div className="h-48 rounded-2xl bg-white border border-slate-200 animate-pulse" />
+          ) : (
+            <>
+              {occupancyQuery.data && (
+                <>
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+                    <StatCard
+                      label="Occupancy %"
+                      value={`${occupancyQuery.data.summary.occupancyPercent.toFixed(2)}%`}
+                      sub={`${occupancyQuery.data.summary.totalRoomNightsSold} / ${occupancyQuery.data.summary.totalRoomNightsAvailable} room nights`}
+                    />
+                    <StatCard
+                      label="Room Nights Sold"
+                      value={String(occupancyQuery.data.summary.totalRoomNightsSold)}
+                      sub={`${occupancyQuery.data.summary.activeRoomsCount} sellable rooms/day`}
+                    />
+                    <StatCard
+                      label="Room Revenue (Net)"
+                      value={formatEtb(occupancyQuery.data.summary.totalRoomRevenueNet)}
+                      sub={`${occupancyQuery.data.summary.daysCount} days`}
+                    />
+                    <StatCard
+                      label="ADR"
+                      value={formatEtb(occupancyQuery.data.summary.adr)}
+                      sub="Room Rev Net ÷ Sold"
+                    />
+                    <StatCard
+                      label="RevPAR"
+                      value={formatEtb(occupancyQuery.data.summary.revpar)}
+                      sub="Room Rev Net ÷ Available"
+                    />
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
+                    <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900">
+                      Daily Occupancy, ADR & RevPAR
+                    </div>
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                        <tr>
+                          <th className="px-4 py-2.5">Date</th>
+                          <th className="px-4 py-2.5 text-right">Rooms Sold</th>
+                          <th className="px-4 py-2.5 text-right">Rooms Available</th>
+                          <th className="px-4 py-2.5 text-right">Occupancy %</th>
+                          <th className="px-4 py-2.5 text-right">Room Rev (Net)</th>
+                          <th className="px-4 py-2.5 text-right">ADR</th>
+                          <th className="px-4 py-2.5 text-right">RevPAR</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {occupancyQuery.data.daily.map((row) => (
+                          <tr key={row.date} className="hover:bg-slate-50/70">
+                            <td className="px-4 py-2.5 font-medium text-slate-900">{row.date}</td>
+                            <td className="px-4 py-2.5 text-right">{row.roomsSold}</td>
+                            <td className="px-4 py-2.5 text-right">{row.roomsAvailable}</td>
+                            <td className="px-4 py-2.5 text-right font-semibold text-emerald-700">
+                              {row.occupancyPercent.toFixed(2)}%
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-medium">
+                              {formatEtb(row.roomRevenueNet)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right">{formatEtb(row.adr)}</td>
+                            <td className="px-4 py-2.5 text-right">{formatEtb(row.revpar)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+
+              {revenueQuery.data && (
+                <>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                    <StatCard
+                      label="Total Net Revenue"
+                      value={formatEtb(revenueQuery.data.summary.totalNetRevenue)}
+                      sub={`Rooms ${formatEtb(revenueQuery.data.summary.totalRoomRevenueNet)}`}
+                    />
+                    <StatCard
+                      label="Non-Room Net Revenue"
+                      value={formatEtb(revenueQuery.data.summary.totalNonRoomNetRevenue)}
+                      sub="Services, fees & ancillary"
+                    />
+                    <StatCard
+                      label="Taxes Posted"
+                      value={formatEtb(revenueQuery.data.summary.totalTax)}
+                      sub={`Gross ${formatEtb(revenueQuery.data.summary.totalGrossRevenue)}`}
+                    />
+                    <StatCard
+                      label="Net Cash Collected"
+                      value={formatEtb(revenueQuery.data.summary.netPaymentsCollected)}
+                      sub={`Refunds ${formatEtb(revenueQuery.data.summary.totalRefundsIssued)}`}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
+                      <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900">
+                        Ledger Revenue by Charge Category
+                      </div>
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <tr>
+                            <th className="px-4 py-2.5">Category</th>
+                            <th className="px-4 py-2.5 text-right">Entries</th>
+                            <th className="px-4 py-2.5 text-right">Amount (ETB)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {revenueQuery.data.byChargeCategory.length === 0 ? (
+                            <tr>
+                              <td colSpan={3} className="px-4 py-6 text-center text-slate-500">
+                                No ledger charges in selected date range.
+                              </td>
+                            </tr>
+                          ) : (
+                            revenueQuery.data.byChargeCategory.map((c) => (
+                              <tr key={c.category}>
+                                <td className="px-4 py-2.5 font-semibold text-slate-900">
+                                  {c.category}
+                                </td>
+                                <td className="px-4 py-2.5 text-right">{c.entryCount}</td>
+                                <td className="px-4 py-2.5 text-right font-medium">
+                                  {formatEtb(c.amount)}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
+                      <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900">
+                        Collections by Payment Method
+                      </div>
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <tr>
+                            <th className="px-4 py-2.5">Method</th>
+                            <th className="px-4 py-2.5 text-right">Payments</th>
+                            <th className="px-4 py-2.5 text-right">Refunds</th>
+                            <th className="px-4 py-2.5 text-right">Net Collected</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {revenueQuery.data.byPaymentMethod.length === 0 ? (
+                            <tr>
+                              <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                                No completed payments or refunds in selected date range.
+                              </td>
+                            </tr>
+                          ) : (
+                            revenueQuery.data.byPaymentMethod.map((m) => (
+                              <tr key={m.method}>
+                                <td className="px-4 py-2.5 font-semibold text-slate-900">
+                                  {m.method}
+                                </td>
+                                <td className="px-4 py-2.5 text-right">
+                                  {formatEtb(m.paymentsTotal)} ({m.paymentsCount})
+                                </td>
+                                <td className="px-4 py-2.5 text-right text-rose-600">
+                                  {formatEtb(m.refundsTotal)} ({m.refundsCount})
+                                </td>
+                                <td className="px-4 py-2.5 text-right font-bold text-slate-900">
+                                  {formatEtb(m.netCollected)}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              )}
             </>
-          ) : null}
+          )}
         </div>
       )}
 
-      {/* 2. REVENUE REPORT */}
-      {activeTab === 'revenue' && (
-        <div className="space-y-5">
-          {revenueQuery.isLoading ? (
-            <div className="h-48 rounded-2xl bg-white border border-slate-200 animate-pulse" />
-          ) : revenueQuery.data ? (
-            <>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <StatCard
-                  label="Total Net Revenue"
-                  value={formatEtb(revenueQuery.data.summary.totalNetRevenue)}
-                  sub={`Rooms ${formatEtb(revenueQuery.data.summary.totalRoomRevenueNet)}`}
-                />
-                <StatCard
-                  label="Non-Room Net"
-                  value={formatEtb(revenueQuery.data.summary.totalNonRoomNetRevenue)}
-                  sub="Services, fees & ancillary"
-                />
-                <StatCard
-                  label="Taxes Posted"
-                  value={formatEtb(revenueQuery.data.summary.totalTax)}
-                  sub={`Gross ${formatEtb(revenueQuery.data.summary.totalGrossRevenue)}`}
-                />
-                <StatCard
-                  label="Net Cash Collected"
-                  value={formatEtb(revenueQuery.data.summary.netPaymentsCollected)}
-                  sub={`Refunds ${formatEtb(revenueQuery.data.summary.totalRefundsIssued)}`}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
-                  <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900">
-                    By Charge Category
-                  </div>
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                      <tr>
-                        <th className="px-4 py-2.5">Category</th>
-                        <th className="px-4 py-2.5 text-right">Entries</th>
-                        <th className="px-4 py-2.5 text-right">Amount (ETB)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {revenueQuery.data.byChargeCategory.length === 0 ? (
-                        <tr>
-                          <td colSpan={3} className="px-4 py-6 text-center text-slate-500">
-                            No ledger charges in selected date range.
-                          </td>
-                        </tr>
-                      ) : (
-                        revenueQuery.data.byChargeCategory.map((c) => (
-                          <tr key={c.category}>
-                            <td className="px-4 py-2.5 font-semibold text-slate-900">{c.category}</td>
-                            <td className="px-4 py-2.5 text-right">{c.entryCount}</td>
-                            <td className="px-4 py-2.5 text-right font-medium">{formatEtb(c.amount)}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
-                  <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900">
-                    By Payment Method
-                  </div>
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                      <tr>
-                        <th className="px-4 py-2.5">Method</th>
-                        <th className="px-4 py-2.5 text-right">Payments</th>
-                        <th className="px-4 py-2.5 text-right">Refunds</th>
-                        <th className="px-4 py-2.5 text-right">Net Collected</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {revenueQuery.data.byPaymentMethod.length === 0 ? (
-                        <tr>
-                          <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
-                            No completed payments or refunds in selected date range.
-                          </td>
-                        </tr>
-                      ) : (
-                        revenueQuery.data.byPaymentMethod.map((m) => (
-                          <tr key={m.method}>
-                            <td className="px-4 py-2.5 font-semibold text-slate-900">{m.method}</td>
-                            <td className="px-4 py-2.5 text-right">
-                              {formatEtb(m.paymentsTotal)} ({m.paymentsCount})
-                            </td>
-                            <td className="px-4 py-2.5 text-right text-rose-600">
-                              {formatEtb(m.refundsTotal)} ({m.refundsCount})
-                            </td>
-                            <td className="px-4 py-2.5 text-right font-bold text-slate-900">
-                              {formatEtb(m.netCollected)}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
-                <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900">
-                  Daily Revenue & Collections
-                </div>
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <tr>
-                      <th className="px-4 py-2.5">Business Date</th>
-                      <th className="px-4 py-2.5 text-right">Room Net</th>
-                      <th className="px-4 py-2.5 text-right">Other Net</th>
-                      <th className="px-4 py-2.5 text-right">Tax</th>
-                      <th className="px-4 py-2.5 text-right">Gross Rev</th>
-                      <th className="px-4 py-2.5 text-right">Payments</th>
-                      <th className="px-4 py-2.5 text-right">Refunds</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {revenueQuery.data.byDay.map((d) => (
-                      <tr key={d.date} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-2.5 font-medium text-slate-900">{d.date}</td>
-                        <td className="px-4 py-2.5 text-right">{formatEtb(d.roomRevenueNet)}</td>
-                        <td className="px-4 py-2.5 text-right">{formatEtb(d.otherNetRevenue)}</td>
-                        <td className="px-4 py-2.5 text-right">{formatEtb(d.taxAmount)}</td>
-                        <td className="px-4 py-2.5 text-right font-semibold">{formatEtb(d.grossRevenue)}</td>
-                        <td className="px-4 py-2.5 text-right text-emerald-700">{formatEtb(d.paymentsCollected)}</td>
-                        <td className="px-4 py-2.5 text-right text-rose-600">{formatEtb(d.refundsIssued)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          ) : null}
-        </div>
-      )}
-
-      {/* 3. TAX REPORT */}
+      {/* 2. TAX & VAT TAB */}
       {activeTab === 'tax' && (
         <div className="space-y-5">
           {taxQuery.isLoading ? (
@@ -532,7 +568,7 @@ export default function ReportsPage() {
               <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
                 <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900 flex items-center gap-2">
                   <Calculator className="w-4 h-4 text-emerald-600" />
-                  Tax Breakdown by Code (Credit Notes Included as Negatives)
+                  Tax & VAT Breakdown by Code (Credit Notes Included as Negatives)
                 </div>
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
@@ -631,7 +667,120 @@ export default function ReportsPage() {
         </div>
       )}
 
-      {/* 4. CASHIER SHIFTS / CASH COUNTS REPORT */}
+      {/* 3. VISITOR REGISTER TAB (with Print Stylesheet & CSV) */}
+      {activeTab === 'visitor-register' && (
+        <div className="space-y-5 print-sheet-a4">
+          {visitorRegisterQuery.isLoading ? (
+            <div className="h-48 rounded-2xl bg-white border border-slate-200 animate-pulse" />
+          ) : visitorRegisterQuery.data ? (
+            <>
+              {/* Dedicated Print Header (visible when printing) */}
+              <div className="hidden print:block border-b border-slate-900 pb-3 mb-4">
+                <h2 className="text-lg font-bold text-slate-900">
+                  Hotel Visitor Register (Addis Ababa Lodging Regulation)
+                </h2>
+                <p className="text-xs text-slate-700 mt-1">
+                  Period: {visitorRegisterQuery.data.from} to {visitorRegisterQuery.data.to} ·
+                  Records: {visitorRegisterQuery.data.totalRecords} · Printed:{' '}
+                  {new Date().toLocaleString()}
+                </p>
+                <p className="text-[11px] text-slate-600 mt-1">
+                  {visitorRegisterQuery.data.regulatoryNotice}
+                </p>
+              </div>
+
+              <div className="print:hidden rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold block">
+                    Addis Ababa Lodging Regulation Visitor Register
+                  </span>
+                  <span>{visitorRegisterQuery.data.regulatoryNotice}</span>
+                </div>
+                <span
+                  className={`px-3 py-1 rounded-full font-semibold shrink-0 ${
+                    visitorRegisterQuery.data.unmasked
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-slate-200 text-slate-800'
+                  }`}
+                >
+                  {visitorRegisterQuery.data.unmasked
+                    ? 'Full IDs (Unmasked — Audited)'
+                    : 'Masked IDs (Last 3 Visible)'}
+                </span>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto print:border-slate-400 print:rounded-none print:shadow-none">
+                <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900 print:hidden">
+                  Registered Primary & Companion Guests ({visitorRegisterQuery.data.totalRecords})
+                </div>
+                <table className="w-full text-left text-xs print:text-[11px]">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <tr>
+                      <th className="px-4 py-2.5 print:px-2 print:py-1.5">Room</th>
+                      <th className="px-4 py-2.5 print:px-2 print:py-1.5">Guest Name</th>
+                      <th className="px-4 py-2.5 print:px-2 print:py-1.5">Role</th>
+                      <th className="px-4 py-2.5 print:px-2 print:py-1.5">Nationality</th>
+                      <th className="px-4 py-2.5 print:px-2 print:py-1.5">ID Type</th>
+                      <th className="px-4 py-2.5 print:px-2 print:py-1.5">ID Number</th>
+                      <th className="px-4 py-2.5 print:px-2 print:py-1.5">Arrival</th>
+                      <th className="px-4 py-2.5 print:px-2 print:py-1.5">Departure</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visitorRegisterQuery.data.entries.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                          No registered stays overlapping the selected dates.
+                        </td>
+                      </tr>
+                    ) : (
+                      visitorRegisterQuery.data.entries.map((entry) => (
+                        <tr
+                          key={`${entry.reservationId}-${entry.guestId}`}
+                          className="hover:bg-slate-50/70"
+                        >
+                          <td className="px-4 py-2.5 print:px-2 print:py-1.5 font-semibold text-slate-900">
+                            {entry.roomNumber ? `Rm ${entry.roomNumber}` : 'Unassigned'}
+                          </td>
+                          <td className="px-4 py-2.5 print:px-2 print:py-1.5 font-medium">
+                            {entry.fullName}
+                          </td>
+                          <td className="px-4 py-2.5 print:px-2 print:py-1.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                entry.isPrimary
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {entry.guestRole}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 print:px-2 print:py-1.5">
+                            {entry.nationality ?? '—'}
+                          </td>
+                          <td className="px-4 py-2.5 print:px-2 print:py-1.5">
+                            {entry.idType ?? '—'}
+                          </td>
+                          <td className="px-4 py-2.5 print:px-2 print:py-1.5 font-mono text-slate-800">
+                            {entry.idNumber ?? '—'}
+                          </td>
+                          <td className="px-4 py-2.5 print:px-2 print:py-1.5">{entry.arrivalDate}</td>
+                          <td className="px-4 py-2.5 print:px-2 print:py-1.5">
+                            {entry.departureDate}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {/* 4. CASHIER SHIFTS (CASH COUNTS) TAB */}
       {activeTab === 'cashier-shifts' && (
         <div className="space-y-5">
           {cashCountsQuery.isLoading ? (
@@ -712,9 +861,7 @@ export default function ReportsPage() {
                           <td className="px-4 py-2.5 text-right font-semibold">
                             {formatEtb(s.expectedCash)}
                           </td>
-                          <td className="px-4 py-2.5 text-right">
-                            {formatEtb(s.countedCash)}
-                          </td>
+                          <td className="px-4 py-2.5 text-right">{formatEtb(s.countedCash)}</td>
                           <td
                             className={`px-4 py-2.5 text-right font-bold ${
                               s.variance === null
@@ -737,7 +884,7 @@ export default function ReportsPage() {
         </div>
       )}
 
-      {/* 5. BALANCES REPORT */}
+      {/* 5. BALANCES TAB */}
       {activeTab === 'balances' && (
         <div className="space-y-5">
           {balancesQuery.isLoading ? (
@@ -773,91 +920,6 @@ export default function ReportsPage() {
                 emptyMessage="No checked-out folios have an outstanding balance or credit."
                 rows={balancesQuery.data.postCheckoutBalances}
               />
-            </>
-          ) : null}
-        </div>
-      )}
-
-      {/* 6. VISITOR REGISTER */}
-      {activeTab === 'visitor-register' && (
-        <div className="space-y-5">
-          {visitorRegisterQuery.isLoading ? (
-            <div className="h-48 rounded-2xl bg-white border border-slate-200 animate-pulse" />
-          ) : visitorRegisterQuery.data ? (
-            <>
-              <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <span className="font-bold block">Addis Ababa Lodging Regulation Visitor Register</span>
-                  <span>{visitorRegisterQuery.data.regulatoryNotice}</span>
-                </div>
-                <span
-                  className={`px-3 py-1 rounded-full font-semibold shrink-0 ${
-                    visitorRegisterQuery.data.unmasked
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-slate-200 text-slate-800'
-                  }`}
-                >
-                  {visitorRegisterQuery.data.unmasked
-                    ? 'Full IDs (Unmasked — Audited)'
-                    : 'Masked IDs (Last 3 Visible)'}
-                </span>
-              </div>
-
-              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
-                <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900">
-                  Registered Primary & Companion Guests ({visitorRegisterQuery.data.totalRecords})
-                </div>
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <tr>
-                      <th className="px-4 py-2.5">Room</th>
-                      <th className="px-4 py-2.5">Guest Name</th>
-                      <th className="px-4 py-2.5">Role</th>
-                      <th className="px-4 py-2.5">Nationality</th>
-                      <th className="px-4 py-2.5">ID Type</th>
-                      <th className="px-4 py-2.5">ID Number</th>
-                      <th className="px-4 py-2.5">Arrival</th>
-                      <th className="px-4 py-2.5">Departure</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {visitorRegisterQuery.data.entries.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
-                          No registered stays overlapping the selected dates.
-                        </td>
-                      </tr>
-                    ) : (
-                      visitorRegisterQuery.data.entries.map((entry) => (
-                        <tr key={`${entry.reservationId}-${entry.guestId}`} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-2.5 font-semibold text-slate-900">
-                            {entry.roomNumber ? `Rm ${entry.roomNumber}` : 'Unassigned'}
-                          </td>
-                          <td className="px-4 py-2.5 font-medium">{entry.fullName}</td>
-                          <td className="px-4 py-2.5">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                                entry.isPrimary
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : 'bg-slate-100 text-slate-700'
-                              }`}
-                            >
-                              {entry.guestRole}
-                            </span>
-                          </td>
-                          <td className="px-4 py-2.5">{entry.nationality ?? '—'}</td>
-                          <td className="px-4 py-2.5">{entry.idType ?? '—'}</td>
-                          <td className="px-4 py-2.5 font-mono text-slate-800">
-                            {entry.idNumber ?? '—'}
-                          </td>
-                          <td className="px-4 py-2.5">{entry.arrivalDate}</td>
-                          <td className="px-4 py-2.5">{entry.departureDate}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
             </>
           ) : null}
         </div>

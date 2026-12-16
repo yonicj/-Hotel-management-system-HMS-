@@ -421,6 +421,17 @@ describe('Night Audit Integration Tests (Phase 8)', () => {
       checkOutDate: dayMinus1,
     });
 
+    // Verify preChecks surface open shift, overstay, and unconfirmed arrival
+    const preStatus = await request(app)
+      .get('/api/night-audit/status')
+      .set('Authorization', `Bearer ${accountantToken}`);
+    expect(preStatus.status).toBe(200);
+    expect(preStatus.body.data.preChecks).toMatchObject({
+      openShiftsCount: 1,
+      overstaysCount: 1,
+      unconfirmedArrivalsCount: 1,
+    });
+
     // Run night audit for dayMinus1
     const auditRes = await request(app)
       .post('/api/night-audit/run')

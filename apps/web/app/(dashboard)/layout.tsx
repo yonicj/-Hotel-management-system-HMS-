@@ -28,6 +28,7 @@ import {
   KeyRound,
   ShoppingBag,
   ShieldCheck,
+  MoonStar,
 } from 'lucide-react';
 
 interface NavItem {
@@ -136,6 +137,12 @@ const NAV_GROUPS: { groupName?: string; items: NavItem[] }[] = [
         href: '/rates',
         icon: Tag,
         perms: 'rate_plans:read',
+      },
+      {
+        label: 'Night Audit',
+        href: '/night-audit',
+        icon: MoonStar,
+        perms: ['night_audit:read', 'night_audit:create'],
       },
       {
         label: 'Reports',
