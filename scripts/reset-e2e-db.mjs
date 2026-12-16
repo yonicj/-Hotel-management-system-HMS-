@@ -138,7 +138,10 @@ async function main() {
       [
         ROLES.HOTEL_MANAGER,
         Object.values(PERMISSIONS).filter(
-          (p) => p !== PERMISSIONS.USERS_DELETE && p !== PERMISSIONS.BILLING_DELETE
+          (p) =>
+            p !== PERMISSIONS.USERS_DELETE &&
+            p !== PERMISSIONS.BILLING_DELETE &&
+            p !== PERMISSIONS.AUDIT_LOG_READ
         ),
       ],
       [
@@ -193,7 +196,6 @@ async function main() {
           PERMISSIONS.NIGHT_AUDIT_CREATE,
           PERMISSIONS.RESERVATIONS_READ,
           PERMISSIONS.GUESTS_READ,
-          PERMISSIONS.AUDIT_LOG_READ,
           PERMISSIONS.MAINTENANCE_CREATE,
         ],
       ],
@@ -281,6 +283,21 @@ async function main() {
     });
 
     console.log('✅ E2E baseline seed complete!');
+
+    // Flush Redis permission cache so role changes take effect immediately
+    try {
+      const Redis = requireFromApi('ioredis');
+      const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
+      const redis = new Redis(redisUrl, { lazyConnect: true, maxRetriesPerRequest: 1 });
+      await redis.connect();
+      const keys = await redis.keys('permissions:*');
+      if (keys.length > 0) {
+        await redis.del(...keys);
+      }
+      await redis.quit();
+    } catch {
+      // Ignore if Redis is unreachable during offline resets
+    }
   } finally {
     await prisma.$disconnect();
   }

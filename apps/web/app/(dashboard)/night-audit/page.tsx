@@ -100,7 +100,8 @@ export default function NightAuditPage() {
       : status?.lastCompletedAudit) ??
     null;
 
-  const targetDateToRun = overrideDate.trim() || status?.nextPendingAuditDate || undefined;
+  const effectiveTargetDate =
+    overrideDate.trim() || status?.nextPendingAuditDate || status?.hotelToday || undefined;
 
   return (
     <div className="space-y-6">
@@ -134,15 +135,17 @@ export default function NightAuditPage() {
             <Button
               variant="primary"
               size="md"
-              disabled={runMutation.isPending || (!targetDateToRun && !status?.auditPending)}
-              onClick={() => runMutation.mutate(targetDateToRun)}
+              disabled={runMutation.isPending || !effectiveTargetDate}
+              onClick={() => runMutation.mutate(effectiveTargetDate)}
             >
               <Play className="w-4 h-4 mr-1.5" />
               {runMutation.isPending
                 ? 'Running Night Audit...'
-                : targetDateToRun
-                ? `Run Night Audit (${targetDateToRun})`
-                : 'Up to Date'}
+                : !effectiveTargetDate
+                ? 'Up to Date'
+                : status?.auditPending
+                ? `Run Night Audit (${effectiveTargetDate})`
+                : `Re-Run / Verify (${effectiveTargetDate})`}
             </Button>
           </div>
         )}
