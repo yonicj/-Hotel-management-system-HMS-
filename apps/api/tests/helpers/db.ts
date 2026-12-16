@@ -204,6 +204,8 @@ export async function seedTestBaseline(client: PrismaClient = defaultPrisma) {
         PERMISSIONS.SERVICES_READ,
         PERMISSIONS.SERVICE_ORDERS_READ,
         PERMISSIONS.SERVICE_ORDERS_CREATE,
+        PERMISSIONS.MAINTENANCE_READ,
+        PERMISSIONS.MAINTENANCE_CREATE,
       ],
     ],
     [
@@ -234,6 +236,8 @@ export async function seedTestBaseline(client: PrismaClient = defaultPrisma) {
         PERMISSIONS.RESERVATIONS_READ,
         PERMISSIONS.GUESTS_READ,
         PERMISSIONS.AUDIT_LOG_READ,
+        PERMISSIONS.MAINTENANCE_READ,
+        PERMISSIONS.MAINTENANCE_CREATE,
       ],
     ],
     [
@@ -243,6 +247,8 @@ export async function seedTestBaseline(client: PrismaClient = defaultPrisma) {
         PERMISSIONS.ROOM_TYPES_READ,
         PERMISSIONS.BILLING_READ,
         PERMISSIONS.BILLING_CREATE,
+        PERMISSIONS.MAINTENANCE_READ,
+        PERMISSIONS.MAINTENANCE_CREATE,
       ],
     ],
   ];

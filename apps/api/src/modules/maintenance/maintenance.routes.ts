@@ -1,11 +1,12 @@
 import { Router } from 'express';
-import { PERMISSIONS } from '@ehms/config';
+import { PERMISSIONS, ROLES } from '@ehms/config';
 import * as ctrl from './maintenance.controller';
 import { authenticate } from '../../shared/middleware/authenticate';
-import { authorize } from '../../shared/middleware/authorize';
+import { authorize, requireRoles } from '../../shared/middleware/authorize';
 import { validate } from '../../shared/middleware/validate';
 import {
   createMaintenanceReportSchema,
+  resolveMaintenanceSchema,
   updateMaintenanceStatusSchema,
 } from './maintenance.schema';
 
@@ -19,6 +20,13 @@ router.post(
   authorize(PERMISSIONS.MAINTENANCE_CREATE),
   validate(createMaintenanceReportSchema),
   ctrl.createMaintenanceReport
+);
+router.patch(
+  '/:id/resolve',
+  requireRoles(ROLES.SUPER_ADMIN, ROLES.HOTEL_MANAGER),
+  authorize(PERMISSIONS.MAINTENANCE_UPDATE),
+  validate(resolveMaintenanceSchema),
+  ctrl.resolveMaintenanceReport
 );
 router.patch(
   '/:id/status',

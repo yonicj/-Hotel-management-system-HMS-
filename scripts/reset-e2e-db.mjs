@@ -163,6 +163,8 @@ async function main() {
           PERMISSIONS.SERVICES_READ,
           PERMISSIONS.SERVICE_ORDERS_READ,
           PERMISSIONS.SERVICE_ORDERS_CREATE,
+          PERMISSIONS.MAINTENANCE_READ,
+          PERMISSIONS.MAINTENANCE_CREATE,
         ],
       ],
       [
@@ -193,6 +195,8 @@ async function main() {
           PERMISSIONS.RESERVATIONS_READ,
           PERMISSIONS.GUESTS_READ,
           PERMISSIONS.AUDIT_LOG_READ,
+          PERMISSIONS.MAINTENANCE_READ,
+          PERMISSIONS.MAINTENANCE_CREATE,
         ],
       ],
       [
@@ -202,6 +206,8 @@ async function main() {
           PERMISSIONS.ROOM_TYPES_READ,
           PERMISSIONS.BILLING_READ,
           PERMISSIONS.BILLING_CREATE,
+          PERMISSIONS.MAINTENANCE_READ,
+          PERMISSIONS.MAINTENANCE_CREATE,
         ],
       ],
     ];

@@ -13,6 +13,13 @@ export const updateRoomStatusSchema = z.object({
   notes: z.string().optional(),
 });
 
+export const outOfServiceSchema = z.object({
+  reason: z.string().trim().min(1, 'Reason is required'),
+  expectedBackDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'expectedBackDate must be in YYYY-MM-DD format'),
+});
+
 export const roomAvailabilityQuerySchema = z.object({
   checkInDate: z.string().optional(),
   checkOutDate: z.string().optional(),
@@ -24,4 +31,5 @@ export const roomAvailabilityQuerySchema = z.object({
 
 export type CreateRoomInput = z.infer<typeof createRoomSchema>;
 export type UpdateRoomStatusInput = z.infer<typeof updateRoomStatusSchema>;
+export type OutOfServiceInput = z.infer<typeof outOfServiceSchema>;
 export type RoomAvailabilityQuery = z.infer<typeof roomAvailabilityQuerySchema>;

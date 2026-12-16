@@ -392,6 +392,15 @@ export async function checkIn(
         );
       }
 
+      if (await hasOpenMaintenanceReport(tx, targetRoomId)) {
+        throw new AppError(
+          `Room ${room.roomNumber} has an open maintenance report and cannot be checked in`,
+          409,
+          ErrorCode.ROOM_UNAVAILABLE,
+          { roomNumber: room.roomNumber, status: room.status, openMaintenanceReport: true }
+        );
+      }
+
       const previousRoomStatus = room.status;
 
       // Attach companion guests if provided
@@ -1595,6 +1604,7 @@ export async function getSummary(hotelId: string) {
     arrivingTodayRooms,
     auditLogs,
     oldestPastCheckedIn,
+    openMaintReports,
   ] = await Promise.all([
     prisma.reservation.count({
       where: {
@@ -1639,6 +1649,31 @@ export async function getSummary(hotelId: string) {
       },
       orderBy: { checkInDate: 'asc' },
       select: { checkInDate: true },
+    }),
+    prisma.maintenanceReport.findMany({
+      where: {
+        room: { hotelId },
+        status: { in: OPEN_MAINTENANCE_STATUSES },
+      },
+      select: {
+        id: true,
+        roomId: true,
+        issueType: true,
+        description: true,
+        priority: true,
+        status: true,
+        blocksRoom: true,
+        previousRoomStatus: true,
+        reportedAt: true,
+        room: {
+          select: {
+            id: true,
+            roomNumber: true,
+            status: true,
+          },
+        },
+      },
+      orderBy: { reportedAt: 'desc' },
     }),
   ]);
 
@@ -1705,6 +1740,75 @@ export async function getSummary(hotelId: string) {
     }
   }
 
+  const occupiedMaintRoomIds = Array.from(
+    new Set(
+      openMaintReports
+        .filter((r) => r.room.status === 'OCCUPIED' || !r.blocksRoom)
+        .map((r) => r.roomId)
+    )
+  );
+
+  const inHouseByRoomId = new Map<
+    string,
+    { reservationId: string; confirmationNumber: string; guestName: string | null }
+  >();
+  if (occupiedMaintRoomIds.length > 0) {
+    const activeInHouseStays = await prisma.reservation.findMany({
+      where: {
+        hotelId,
+        status: 'CHECKED_IN',
+        roomId: { in: occupiedMaintRoomIds },
+      },
+      select: {
+        id: true,
+        roomId: true,
+        confirmationNumber: true,
+        reservationGuests: {
+          where: { isPrimary: true },
+          take: 1,
+          select: {
+            guest: {
+              select: { firstName: true, lastName: true },
+            },
+          },
+        },
+      },
+    });
+    for (const stay of activeInHouseStays) {
+      if (!stay.roomId) continue;
+      const g = stay.reservationGuests[0]?.guest;
+      inHouseByRoomId.set(stay.roomId, {
+        reservationId: stay.id,
+        confirmationNumber: stay.confirmationNumber,
+        guestName: g ? `${g.firstName} ${g.lastName}` : null,
+      });
+    }
+  }
+
+  const openMaintenanceReports = openMaintReports.map((r) => {
+    const stay = inHouseByRoomId.get(r.roomId);
+    return {
+      reportId: r.id,
+      roomId: r.roomId,
+      roomNumber: r.room.roomNumber,
+      roomStatus: r.room.status,
+      issueType: r.issueType,
+      description: r.description,
+      priority: r.priority,
+      status: r.status,
+      blocksRoom: r.blocksRoom,
+      previousRoomStatus: r.previousRoomStatus,
+      reportedAt: r.reportedAt,
+      reservationId: stay?.reservationId ?? null,
+      confirmationNumber: stay?.confirmationNumber ?? null,
+      guestName: stay?.guestName ?? null,
+    };
+  });
+
+  const occupiedMaintenanceAlerts = openMaintenanceReports.filter(
+    (r) => r.roomStatus === 'OCCUPIED' || !r.blocksRoom
+  );
+
   return {
     date: todayDateStr,
     arrivals,
@@ -1713,6 +1817,9 @@ export async function getSummary(hotelId: string) {
     roomsByEffectiveStatus,
     roomsToClean,
     oldestUnauditedNightDate,
+    openMaintenanceCount: openMaintenanceReports.length,
+    openMaintenanceReports,
+    occupiedMaintenanceAlerts,
   };
 }
 

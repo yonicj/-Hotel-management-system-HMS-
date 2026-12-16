@@ -97,9 +97,11 @@ model Room {
   floorId    String     @map("floor_id")
   roomNumber String     @map("room_number")
   status     RoomStatus @default(AVAILABLE)
-  isSmoking  Boolean    @default(false) @map("is_smoking")
-  notes      String?
-  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  isSmoking          Boolean    @default(false) @map("is_smoking")
+  notes              String?
+  outOfServiceReason String?    @map("out_of_service_reason")
+  expectedBackDate   DateTime?  @map("expected_back_date") @db.Date
+  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz
 
   hotel              Hotel               @relation(fields: [hotelId], references: [id])
   roomType           RoomType            @relation(fields: [roomTypeId], references: [id])
@@ -514,16 +516,19 @@ enum TaskPriority {
 // ─── Maintenance Report ──────────────────────────────────────────────────────
 
 model MaintenanceReport {
-  id          String            @id @default(uuid())
-  roomId      String            @map("room_id")
-  reportedBy  String            @map("reported_by")
-  resolvedBy  String?           @map("resolved_by")
-  issueType   String            @map("issue_type")
-  description String
-  priority    TaskPriority      @default(NORMAL)
-  status      MaintenanceStatus @default(REPORTED)
-  reportedAt  DateTime          @default(now()) @map("reported_at") @db.Timestamptz
-  resolvedAt  DateTime?         @map("resolved_at") @db.Timestamptz
+  id                 String            @id @default(uuid())
+  roomId             String            @map("room_id")
+  reportedBy         String            @map("reported_by")
+  resolvedBy         String?           @map("resolved_by")
+  issueType          String            @map("issue_type")
+  description        String
+  priority           TaskPriority      @default(NORMAL)
+  status             MaintenanceStatus @default(REPORTED)
+  previousRoomStatus RoomStatus?       @map("previous_room_status")
+  blocksRoom         Boolean           @default(true) @map("blocks_room")
+  resolutionNotes    String?           @map("resolution_notes")
+  reportedAt         DateTime          @default(now()) @map("reported_at") @db.Timestamptz
+  resolvedAt         DateTime?         @map("resolved_at") @db.Timestamptz
 
   room           Room  @relation(fields: [roomId], references: [id])
   reportedByUser User  @relation("ReportedMaintenance", fields: [reportedBy], references: [id])

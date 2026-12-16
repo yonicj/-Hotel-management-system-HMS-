@@ -44,9 +44,31 @@ export async function updateMaintenanceStatus(req: Request, res: Response, next:
         req.params.id,
         req.user!.hotelId,
         req.body.status,
-        req.user!.userId
+        req.user!.userId,
+        {
+          notes: req.body.notes,
+          roomStatus: req.body.roomStatus,
+          userRole: req.user!.role,
+        }
       ),
       'Maintenance status updated'
+    );
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function resolveMaintenanceReport(req: Request, res: Response, next: NextFunction) {
+  try {
+    sendSuccess(
+      res,
+      await service.resolveMaintenanceReport(
+        req.params.id,
+        req.user!.hotelId,
+        req.user!.userId,
+        req.body
+      ),
+      'Maintenance report resolved'
     );
   } catch (err) {
     next(err);
