@@ -318,6 +318,7 @@ model FolioCharge {
   @@index([folioId])
   @@index([chargeType])
   @@index([parentChargeId])
+  @@index([businessDate, chargeType])
   @@map("folio_charges")
 }
 
@@ -355,6 +356,7 @@ model Payment {
   @@index([folioId])
   @@index([cashierShiftId])
   @@index([method, referenceNumber])
+  @@index([status, processedAt])
   @@map("payments")
 }
 

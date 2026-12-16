@@ -177,6 +177,23 @@
 - **Summary Contents:**
   - Exact `Decimal`-computed `roomsOccupied`, `roomRevenueNet`, `taxes`, `noShows`, `overstays`, `paymentsByMethod` (for hotel-local business day `D`), and `openCashierShifts` / `openShiftsWarning` for any cashier shifts still `OPEN`.
 
+### 2.14. Operational & Financial Reporting Definitions
+- **Access Control:** All endpoints under `/api/reports/*` require `reports:read` permission (granted to `Accountant`, `Hotel Manager`, and `Super Admin` only) and scope all SQL aggregations strictly to the authenticated user's `hotelId`.
+- **Ledger Source of Truth:**
+  - Revenue comes strictly from the immutable **folio ledger (`folio_charges` grouped by `business_date`)**, never from `reservations.total_amount`.
+  - Reversals are compensating rows on `folio_charges` (`reverses_charge_id IS NOT NULL`, negative `amount` and negative `quantity`) posted on the reversal's hotel-local `business_date`.
+- **Key Hospitality KPIs (displayed verbatim in the Reports UI):**
+  - **Occupancy %:** `room nights sold / room nights available * 100` (`rooms` with stored status `OUT_OF_SERVICE` are excluded from `room nights available`). Returns `0` when available rooms equal `0`.
+  - **ADR (Average Daily Rate):** `room revenue (net of tax) / room nights sold` (`0` when room nights sold equal `0`).
+  - **RevPAR (Revenue Per Available Room):** `room revenue (net of tax) / room nights available` (`0` when available rooms equal `0`).
+- **Tax Report Reconciliation:**
+  - `GET /api/reports/tax` is aggregated directly from `invoice_lines` joined to `invoices` for the hotel and period (converted to hotel timezone `issued_at`), grouped by `tax_code`, with `CREDIT_NOTE` lines stored and summed as negatives. Net taxable subtotal plus all tax-code totals reconciles to the cent with the issued `invoices` and `credit_notes` totals.
+- **Cashier Shifts (Cash Counts Report):**
+  - `GET /api/reports/cashier-shifts` replaces legacy shift logs with an audited cash-count report showing `openingFloat`, `cashPayments`, `cashRefunds`, `expectedCash`, `countedCash` (`actualCash`), and `variance` per shift.
+- **Guest & Post-Checkout Balances:**
+  - `GET /api/reports/balances` reports open non-zero balances for in-house (`CHECKED_IN`) guests separately from post-checkout folios (`COMPLETED` stays) that still carry a balance after check-out (including manager balance-override check-outs).
+
+
 
 
 
