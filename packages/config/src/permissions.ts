@@ -96,6 +96,7 @@ export const PERMISSIONS = {
   // Reports
   REPORTS_CREATE: 'reports:create',
   REPORTS_READ: 'reports:read',
+  REPORTS_VISITOR_REGISTER_FULL: 'reports:visitor_register_full',
   REPORTS_UPDATE: 'reports:update',
   REPORTS_DELETE: 'reports:delete',
 

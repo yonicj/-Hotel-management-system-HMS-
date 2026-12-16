@@ -1597,6 +1597,7 @@ export async function getSummary(hotelId: string) {
   const now = new Date();
 
   const [
+    hotelRecord,
     arrivals,
     departures,
     inHouse,
@@ -1606,6 +1607,10 @@ export async function getSummary(hotelId: string) {
     oldestPastCheckedIn,
     openMaintReports,
   ] = await Promise.all([
+    prisma.hotel.findUnique({
+      where: { id: hotelId },
+      select: { goLiveDate: true },
+    }),
     prisma.reservation.count({
       where: {
         hotelId,
@@ -1707,7 +1712,7 @@ export async function getSummary(hotelId: string) {
 
   for (const log of auditLogs) {
     const dateStr = formatDateOnly(log.auditDate);
-    if (log.status === 'COMPLETED' || log.status === 'COMPLETED_WITH_ERRORS') {
+    if (log.status === 'COMPLETED') {
       auditedDates.add(dateStr);
       if (!maxAuditedDate || dateStr > maxAuditedDate) {
         maxAuditedDate = dateStr;
@@ -1721,6 +1726,9 @@ export async function getSummary(hotelId: string) {
   const candidates: string[] = [];
   if (incompleteDates.length > 0) candidates.push(incompleteDates[0]);
   if (oldestPastCheckedIn) candidates.push(formatDateOnly(oldestPastCheckedIn.checkInDate));
+  if (hotelRecord?.goLiveDate) {
+    candidates.push(formatDateOnly(hotelRecord.goLiveDate));
+  }
   if (maxAuditedDate && maxAuditedDate < yesterdayStr) {
     candidates.push(addCalendarDays(maxAuditedDate, 1));
   }

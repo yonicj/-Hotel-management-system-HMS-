@@ -669,7 +669,7 @@ export default function FrontDeskPage() {
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {summary?.oldestUnauditedNightDate
-                    ? `Unaudited night: ${formatDisplayDate(summary.oldestUnauditedNightDate)}`
+                    ? `Audit pending for ${summary.oldestUnauditedNightDate}`
                     : 'All past nights audited'}
                 </p>
               </div>

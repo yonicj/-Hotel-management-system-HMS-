@@ -104,9 +104,12 @@ async function main() {
     });
   }
 
-  // 2. Hotel Manager: all permissions except users:delete and billing:delete
+  // 2. Hotel Manager: all permissions except users:delete, billing:delete, and audit_logs:read (Super Admin only)
   const managerPerms = Object.values(PERMISSIONS).filter(
-    (p) => p !== PERMISSIONS.USERS_DELETE && p !== PERMISSIONS.BILLING_DELETE
+    (p) =>
+      p !== PERMISSIONS.USERS_DELETE &&
+      p !== PERMISSIONS.BILLING_DELETE &&
+      p !== PERMISSIONS.AUDIT_LOG_READ
   );
   for (const permKey of managerPerms) {
     const perm = allPermissions[permKey];
@@ -166,7 +169,7 @@ async function main() {
     });
   }
 
-  // 5. Accountant: billing read/create/update/reverse (NO billing:delete or destructive delete rights), reports read, night audit read/create, reservations/guests read, audit log read
+  // 5. Accountant: billing read/create/update/reverse (NO billing:delete or destructive delete rights), reports read, night audit read/create, reservations/guests read
   const accountantPerms = [
     PERMISSIONS.BILLING_READ,
     PERMISSIONS.BILLING_CREATE,
@@ -180,7 +183,6 @@ async function main() {
     PERMISSIONS.NIGHT_AUDIT_CREATE,
     PERMISSIONS.RESERVATIONS_READ,
     PERMISSIONS.GUESTS_READ,
-    PERMISSIONS.AUDIT_LOG_READ,
     PERMISSIONS.MAINTENANCE_CREATE,
   ];
   for (const permKey of accountantPerms) {

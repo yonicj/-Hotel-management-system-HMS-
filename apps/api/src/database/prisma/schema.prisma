@@ -28,10 +28,11 @@ model Hotel {
   noShowFeeType                      FeeType  @default(FIRST_NIGHT) @map("no_show_fee_type")
   noShowFeeValue                     Decimal  @default(100) @map("no_show_fee_value") @db.Decimal(10, 2)
   noShowFeeTaxable                   Boolean  @default(true) @map("no_show_fee_taxable")
-  checkInTime                        String   @default("14:00") @map("check_in_time")
-  checkOutTime                     String   @default("12:00") @map("check_out_time")
-  pendingHoldHours                 Int      @default(24) @map("pending_hold_hours")
-  createdAt                        DateTime @default(now()) @map("created_at") @db.Timestamptz
+  checkInTime                        String    @default("14:00") @map("check_in_time")
+  checkOutTime                       String    @default("12:00") @map("check_out_time")
+  pendingHoldHours                   Int       @default(24) @map("pending_hold_hours")
+  goLiveDate                         DateTime? @map("go_live_date") @db.Date
+  createdAt                          DateTime  @default(now()) @map("created_at") @db.Timestamptz
 
   floors          Floor[]
   roomTypes       RoomType[]
@@ -317,6 +318,7 @@ model FolioCharge {
   @@index([folioId])
   @@index([chargeType])
   @@index([parentChargeId])
+  @@index([businessDate, chargeType])
   @@map("folio_charges")
 }
 
@@ -354,6 +356,7 @@ model Payment {
   @@index([folioId])
   @@index([cashierShiftId])
   @@index([method, referenceNumber])
+  @@index([status, processedAt])
   @@map("payments")
 }
 

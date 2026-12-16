@@ -157,6 +157,53 @@
 > **Confirmation Status:** **DEFERRED — BUILD ONLY IF CONFIRMED BY PILOT HOTEL.**  
 > Currently, all payments, refunds, folios, and invoices operate strictly in `ETB`. Storing `currency`, `originalAmount`, and `exchangeRate` on `Payment` rows (while keeping folio balances and invoices in `ETB`) has **not** been built and will only be added if the pilot hotel confirms that front-desk staff accept direct cash/card payments in foreign currencies.
 
+### 2.13. Night Audit Semantics & Sequential Rollover (MVP)
+- **Trigger Mode (MVP):** **Manual trigger only** (`POST /api/night-audit/run`). Automated overnight cron execution is deferred; the dashboard summary alerts authorized staff with `"Audit pending for <YYYY-MM-DD>"`.
+- **Target Date & Sequential Ordering:**
+  - `POST /api/night-audit/run` accepts an optional `auditDate` (`YYYY-MM-DD`).
+  - **Default target date:** The earliest date after the last `COMPLETED` audit (`lastCompleted + 1 day`), or `hotel.goLiveDate` for the hotel's first audit when `goLiveDate` is configured (or the earliest non-completed `NightAuditLog` date / hotel-local today when `goLiveDate` is unset).
+  - **Future-date guard:** An audit can never run for a date strictly greater than hotel-local today (`Africa/Addis_Ababa` or `hotel.timezone`). Explicitly requesting a future date fails with `400 VALIDATION_ERROR`.
+  - **Strict sequential enforcement:** Date `D+1` cannot be audited before `D` reaches `COMPLETED` (skipping an unaudited day or retrying `D+1` while `D` is `FAILED` / `COMPLETED_WITH_ERRORS` returns `409 CONFLICT`). If `D` is already `COMPLETED` (e.g., running twice), the endpoint returns its stored `COMPLETED` summary (`200 OK`) and posts nothing.
+- **Concurrency Locking & Idempotency:**
+  - Uses `pg_advisory_xact_lock` per hotel combined with the unique `(hotel_id, audit_date)` `night_audit_logs` row.
+  - While an audit row for that hotel is in `RUNNING` state, concurrent `POST /api/night-audit/run` requests receive `409 CONFLICT`.
+- **Room Night & Tax Posting:**
+  - For each `CHECKED_IN` reservation covering date `D` (`checkInDate <= D` and `checkOutDate > D`), Night Audit calls `postRoomNight(tx, reservation, folio, D, userId)` and the `TaxRule` engine inside an isolated per-reservation transaction. The idempotent `postingKey` (`room:{reservationId}:{D}`) guarantees safe retries with zero duplicate charges.
+- **No-Shows & Overstays:**
+  - Reservations arriving on or before `D` (`checkInDate <= D`) that remain `PENDING` or `CONFIRMED` are transitioned to `NO_SHOW`, settled through the `NO_SHOW_FEE` + deposit + tax engine rules with `businessDate = D`, and audit-logged.
+  - **Overstays** (`CHECKED_IN` with `checkOutDate <= D`) are listed in the audit summary (`overstays`) and are **never checked out automatically**.
+- **Fault Isolation (`COMPLETED_WITH_ERRORS`):**
+  - If an individual reservation fails (e.g., missing `OPEN` folio or transient posting failure), the failure is recorded in `NightAuditLog.details.errors`, execution continues for all remaining reservations, and the audit finishes as `COMPLETED_WITH_ERRORS`. Re-running date `D` posts only the missing items.
+- **Summary Contents:**
+  - Exact `Decimal`-computed `roomsOccupied`, `roomRevenueNet`, `taxes`, `noShows`, `overstays`, `paymentsByMethod` (for hotel-local business day `D`), and `openCashierShifts` / `openShiftsWarning` for any cashier shifts still `OPEN`.
+
+### 2.14. Operational & Financial Reporting Definitions
+- **Access Control:** All endpoints under `/api/reports/*` require `reports:read` permission (granted to `Accountant`, `Hotel Manager`, and `Super Admin` only) and scope all SQL aggregations strictly to the authenticated user's `hotelId`.
+- **Ledger Source of Truth:**
+  - Revenue comes strictly from the immutable **folio ledger (`folio_charges` grouped by `business_date`)**, never from `reservations.total_amount`.
+  - Reversals are compensating rows on `folio_charges` (`reverses_charge_id IS NOT NULL`, negative `amount` and negative `quantity`) posted on the reversal's hotel-local `business_date`.
+- **Key Hospitality KPIs (displayed verbatim in the Reports UI):**
+  - **Occupancy %:** `room nights sold / room nights available * 100` (`rooms` with stored status `OUT_OF_SERVICE` are excluded from `room nights available`). Returns `0` when available rooms equal `0`.
+  - **ADR (Average Daily Rate):** `room revenue (net of tax) / room nights sold` (`0` when room nights sold equal `0`).
+  - **RevPAR (Revenue Per Available Room):** `room revenue (net of tax) / room nights available` (`0` when available rooms equal `0`).
+- **Tax Report Reconciliation:**
+  - `GET /api/reports/tax` is aggregated directly from `invoice_lines` joined to `invoices` for the hotel and period (converted to hotel timezone `issued_at`), grouped by `tax_code`, with `CREDIT_NOTE` lines stored and summed as negatives. Net taxable subtotal plus all tax-code totals reconciles to the cent with the issued `invoices` and `credit_notes` totals.
+- **Cashier Shifts (Cash Counts Report):**
+  - `GET /api/reports/cashier-shifts` replaces legacy shift logs with an audited cash-count report showing `openingFloat`, `cashPayments`, `cashRefunds`, `expectedCash`, `countedCash` (`actualCash`), and `variance` per shift.
+- **Guest & Post-Checkout Balances:**
+  - `GET /api/reports/balances` reports open non-zero balances for in-house (`CHECKED_IN`) guests separately from post-checkout folios (`COMPLETED` stays) that still carry a balance after check-out (including manager balance-override check-outs).
+
+### 2.15. Visitor Register Privacy & Audit Trail
+- **Regulatory Scope:** `GET /api/reports/visitor-register` produces the lodging register (primary and companion accommodated guests with full name, nationality, ID type, ID number, room, arrival date, and departure date) as described in the Addis Ababa lodging regulation. **It does not claim or perform any automated police or immigration reporting until the pilot hotel confirms its exact requirements.**
+- **ID Masking (`reports:visitor_register_full`):**
+  - Guest ID numbers (`idNumber`) are **masked by default** (leaving only the last 3 characters visible, e.g. `*****456`) unless the authenticated user's role has the `reports:visitor_register_full` permission.
+- **Mandatory Audit Logging of Personal Data Access:**
+  - Every CSV export (`?format=csv` or `Accept: text/csv`) and every unmasked JSON view of `GET /api/reports/visitor-register` writes an immutable record to `audit_logs` (`VISITOR_REGISTER_EXPORTED` or `VISITOR_REGISTER_UNMASKED_VIEW`) with user identity, date range, masking state, record count, IP address, user agent, and request ID.
+- **Audit Log Access (`GET /api/audit-logs`):**
+  - Strictly restricted to **Super Admin** only (`requireRoles(ROLES.SUPER_ADMIN)` + `audit_logs:read`). Supports pagination, filtering (`userId`, `entityType`, `entityId`, `action`, date range `from` / `to`), normalized `before` / `after` JSON fields, and CSV export.
+
+
+
 
 
 

@@ -70,6 +70,49 @@ export function authorize(permissionOrResource: Permission | string, action?: st
 }
 
 /**
+ * Resolve role permissions through the Redis-backed role permission cache.
+ */
+export async function getPermissionsForRole(role: string): Promise<string[]> {
+  if (role === ROLES.SUPER_ADMIN || role === 'SUPER_ADMIN' || role === 'admin') {
+    return ['*'];
+  }
+
+  const cacheKey = `permissions:role:${role}`;
+  let permissions = await getCache<string[]>(cacheKey);
+
+  if (!permissions) {
+    const roleRecord = await prisma.role.findFirst({
+      where: { name: role },
+      include: {
+        rolePermissions: {
+          include: { permission: true },
+        },
+      },
+    });
+
+    if (!roleRecord) {
+      return [];
+    }
+
+    permissions = roleRecord.rolePermissions.map(
+      (rp: any) => `${rp.permission.resource}:${rp.permission.action}`
+    );
+
+    await setCache(cacheKey, permissions, 600);
+  }
+
+  return permissions;
+}
+
+export async function userHasPermission(role: string, permission: string): Promise<boolean> {
+  if (role === ROLES.SUPER_ADMIN || role === 'SUPER_ADMIN' || role === 'admin') {
+    return true;
+  }
+  const permissions = await getPermissionsForRole(role);
+  return permissions.includes(permission);
+}
+
+/**
  * Role-name guard middleware for endpoints restricted to specific roles
  * regardless of broad permission grants.
  */
