@@ -193,6 +193,16 @@
 - **Guest & Post-Checkout Balances:**
   - `GET /api/reports/balances` reports open non-zero balances for in-house (`CHECKED_IN`) guests separately from post-checkout folios (`COMPLETED` stays) that still carry a balance after check-out (including manager balance-override check-outs).
 
+### 2.15. Visitor Register Privacy & Audit Trail
+- **Regulatory Scope:** `GET /api/reports/visitor-register` produces the lodging register (primary and companion accommodated guests with full name, nationality, ID type, ID number, room, arrival date, and departure date) as described in the Addis Ababa lodging regulation. **It does not claim or perform any automated police or immigration reporting until the pilot hotel confirms its exact requirements.**
+- **ID Masking (`reports:visitor_register_full`):**
+  - Guest ID numbers (`idNumber`) are **masked by default** (leaving only the last 3 characters visible, e.g. `*****456`) unless the authenticated user's role has the `reports:visitor_register_full` permission.
+- **Mandatory Audit Logging of Personal Data Access:**
+  - Every CSV export (`?format=csv` or `Accept: text/csv`) and every unmasked JSON view of `GET /api/reports/visitor-register` writes an immutable record to `audit_logs` (`VISITOR_REGISTER_EXPORTED` or `VISITOR_REGISTER_UNMASKED_VIEW`) with user identity, date range, masking state, record count, IP address, user agent, and request ID.
+- **Audit Log Access (`GET /api/audit-logs`):**
+  - Strictly restricted to **Super Admin** only (`requireRoles(ROLES.SUPER_ADMIN)` + `audit_logs:read`). Supports pagination, filtering (`userId`, `entityType`, `entityId`, `action`, date range `from` / `to`), normalized `before` / `after` JSON fields, and CSV export.
+
+
 
 
 

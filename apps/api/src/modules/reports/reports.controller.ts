@@ -102,6 +102,38 @@ export async function getBalancesReport(req: Request, res: Response, next: NextF
   }
 }
 
+export async function getVisitorRegisterReport(req: Request, res: Response, next: NextFunction) {
+  try {
+    const query = dateRangeReportQuerySchema.parse(req.query);
+    const isCsv = wantsCsv(req, query.format);
+    const requestIdHeader = req.headers['x-request-id'];
+    const report = await service.getVisitorRegisterReport(
+      req.user!.hotelId,
+      query,
+      {
+        userId: req.user!.userId,
+        role: req.user!.role,
+        ip: req.ip ?? null,
+        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
+        requestId: Array.isArray(requestIdHeader)
+          ? requestIdHeader[0]
+          : (requestIdHeader ?? null),
+      },
+      isCsv
+    );
+    if (isCsv) {
+      return sendCsv(
+        res,
+        `visitor-register-${report.from}-to-${report.to}.csv`,
+        service.visitorRegisterReportToCsv(report)
+      );
+    }
+    sendSuccess(res, report);
+  } catch (e) {
+    next(e);
+  }
+}
+
 export async function getArrivalsDeparturesReport(req: Request, res: Response, next: NextFunction) {
   try {
     sendSuccess(

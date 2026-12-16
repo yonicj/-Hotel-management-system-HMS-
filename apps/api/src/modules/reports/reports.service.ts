@@ -1,6 +1,9 @@
 import { Prisma } from '@prisma/client';
+import { PERMISSIONS } from '@ehms/config';
 import { addCalendarDays, Decimal, formatDateOnly, roundMoney } from '@ehms/utils';
 import { prisma } from '../../config/database';
+import { userHasPermission } from '../../shared/middleware/authorize';
+import { AUDIT_ACTIONS, recordAuditLog } from '../../shared/utils/audit';
 import { getHotelToday } from '../../shared/utils/hotel-date';
 import {
   CashierShiftsReportQuery,
@@ -1187,6 +1190,168 @@ export function balancesReportToCsv(
       b.balance.toFixed(2),
     ]),
   ];
+  return buildCsv(headers, rows);
+}
+
+// ─── 6. Visitor Register (Addis Ababa Lodging Regulation) ─────────────────────
+
+interface RawVisitorRegisterRow {
+  reservation_id: string;
+  confirmation_number: string;
+  reservation_status: string;
+  room_number: string | null;
+  check_in_date: Date;
+  check_out_date: Date;
+  actual_check_in: Date | null;
+  actual_check_out: Date | null;
+  is_primary: boolean;
+  guest_id: string;
+  full_name: string;
+  nationality: string | null;
+  id_type: string | null;
+  id_number: string | null;
+}
+
+export function maskIdNumber(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= 3) {
+    return '*'.repeat(trimmed.length);
+  }
+  return `${'*'.repeat(trimmed.length - 3)}${trimmed.slice(-3)}`;
+}
+
+export const VISITOR_REGISTER_NOTICE =
+  'Visitor register entries follow the Addis Ababa lodging regulation format. This system does not perform police or immigration reporting unless confirmed by the pilot hotel.';
+
+export async function getVisitorRegisterReport(
+  hotelId: string,
+  query: DateRangeReportQuery = {},
+  actor: {
+    userId: string;
+    role: string;
+    ip?: string | null;
+    userAgent?: string | null;
+    requestId?: string | null;
+  },
+  isCsvExport = false
+) {
+  const { from, to } = await resolveDefaultRange(hotelId, query.from, query.to);
+  const canViewUnmasked = await userHasPermission(
+    actor.role,
+    PERMISSIONS.REPORTS_VISITOR_REGISTER_FULL
+  );
+
+  const rows = await prisma.$queryRaw<RawVisitorRegisterRow[]>(Prisma.sql`
+    SELECT
+      r.id AS reservation_id,
+      r.confirmation_number,
+      r.status::text AS reservation_status,
+      rm.room_number,
+      r.check_in_date,
+      r.check_out_date,
+      r.actual_check_in,
+      r.actual_check_out,
+      rg.is_primary,
+      g.id AS guest_id,
+      TRIM(CONCAT(g.first_name, ' ', g.last_name)) AS full_name,
+      g.nationality,
+      g.id_type,
+      g.id_number
+    FROM reservations r
+    INNER JOIN reservation_guests rg ON rg.reservation_id = r.id
+    INNER JOIN guests g ON g.id = rg.guest_id
+    LEFT JOIN rooms rm ON rm.id = r.room_id
+    WHERE r.hotel_id = ${hotelId}
+      AND r.status IN ('CHECKED_IN'::"ReservationStatus", 'COMPLETED'::"ReservationStatus")
+      AND r.check_in_date <= ${to}::date
+      AND r.check_out_date >= ${from}::date
+    ORDER BY r.check_in_date DESC, r.confirmation_number ASC, rg.is_primary DESC, g.last_name ASC
+  `);
+
+  const entries = rows.map((row) => ({
+    reservationId: row.reservation_id,
+    confirmationNumber: row.confirmation_number,
+    reservationStatus: row.reservation_status,
+    guestId: row.guest_id,
+    isPrimary: Boolean(row.is_primary),
+    guestRole: row.is_primary ? ('PRIMARY' as const) : ('COMPANION' as const),
+    fullName: row.full_name,
+    nationality: row.nationality,
+    idType: row.id_type,
+    idNumber: canViewUnmasked ? row.id_number : maskIdNumber(row.id_number),
+    idNumberMasked: !canViewUnmasked && Boolean(row.id_number),
+    roomNumber: row.room_number,
+    arrivalDate: formatDateOnly(row.check_in_date),
+    departureDate: formatDateOnly(row.check_out_date),
+    actualCheckIn: row.actual_check_in ? row.actual_check_in.toISOString() : null,
+    actualCheckOut: row.actual_check_out ? row.actual_check_out.toISOString() : null,
+  }));
+
+  if (isCsvExport || canViewUnmasked) {
+    await recordAuditLog({
+      hotelId,
+      userId: actor.userId,
+      action: isCsvExport
+        ? AUDIT_ACTIONS.VISITOR_REGISTER_EXPORTED
+        : AUDIT_ACTIONS.VISITOR_REGISTER_UNMASKED_VIEW,
+      entityType: 'VisitorRegister',
+      entityId: hotelId,
+      changes: {
+        from,
+        to,
+        format: isCsvExport ? 'csv' : 'json',
+        unmasked: canViewUnmasked,
+        recordCount: entries.length,
+      },
+      ip: actor.ip ?? null,
+      userAgent: actor.userAgent ?? null,
+      requestId: actor.requestId ?? null,
+    });
+  }
+
+  return {
+    from,
+    to,
+    unmasked: canViewUnmasked,
+    regulatoryNotice: VISITOR_REGISTER_NOTICE,
+    totalRecords: entries.length,
+    entries,
+  };
+}
+
+export function visitorRegisterReportToCsv(
+  report: Awaited<ReturnType<typeof getVisitorRegisterReport>>
+): string {
+  const headers = [
+    'Confirmation Number',
+    'Stay Status',
+    'Room Number',
+    'Guest Role',
+    'Full Name',
+    'Nationality',
+    'ID Type',
+    'ID Number',
+    'Arrival Date',
+    'Departure Date',
+    'Actual Check-In',
+    'Actual Check-Out',
+  ];
+  const rows: Array<Array<unknown>> = report.entries.map((e) => [
+    e.confirmationNumber,
+    e.reservationStatus,
+    e.roomNumber ?? '',
+    e.guestRole,
+    e.fullName,
+    e.nationality ?? '',
+    e.idType ?? '',
+    e.idNumber ?? '',
+    e.arrivalDate,
+    e.departureDate,
+    e.actualCheckIn ?? '',
+    e.actualCheckOut ?? '',
+  ]);
   return buildCsv(headers, rows);
 }
 

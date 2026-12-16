@@ -7,6 +7,7 @@ import {
   BookOpen,
   Calculator,
   CheckCircle2,
+  ClipboardList,
   Coins,
   Download,
   FileSpreadsheet,
@@ -19,7 +20,7 @@ import { Button, StatusPill, useToast } from '@ehms/ui';
 import { useAuthStore } from '@/stores/auth.store';
 import { api, isApiClientError } from '@/lib/api-client';
 
-type ReportTab = 'occupancy' | 'revenue' | 'tax' | 'cashier-shifts' | 'balances';
+type ReportTab = 'occupancy' | 'revenue' | 'tax' | 'cashier-shifts' | 'balances' | 'visitor-register';
 
 function todayIsoLocal(): string {
   const d = new Date();
@@ -108,6 +109,12 @@ export default function ReportsPage() {
     enabled: canReadReports && activeTab === 'balances',
   });
 
+  const visitorRegisterQuery = useQuery({
+    queryKey: ['reports', 'visitor-register', dateParams],
+    queryFn: () => api.reports.getVisitorRegister(dateParams),
+    enabled: canReadReports && activeTab === 'visitor-register',
+  });
+
   const handleExportCsv = async () => {
     try {
       setExporting(true);
@@ -151,6 +158,7 @@ export default function ReportsPage() {
     { id: 'tax', label: 'Tax Reconciliation', icon: <Receipt className="w-4 h-4" /> },
     { id: 'cashier-shifts', label: 'Cash Counts', icon: <Coins className="w-4 h-4" /> },
     { id: 'balances', label: 'Guest Balances', icon: <Wallet className="w-4 h-4" /> },
+    { id: 'visitor-register', label: 'Visitor Register', icon: <ClipboardList className="w-4 h-4" /> },
   ];
 
   return (
@@ -765,6 +773,91 @@ export default function ReportsPage() {
                 emptyMessage="No checked-out folios have an outstanding balance or credit."
                 rows={balancesQuery.data.postCheckoutBalances}
               />
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {/* 6. VISITOR REGISTER */}
+      {activeTab === 'visitor-register' && (
+        <div className="space-y-5">
+          {visitorRegisterQuery.isLoading ? (
+            <div className="h-48 rounded-2xl bg-white border border-slate-200 animate-pulse" />
+          ) : visitorRegisterQuery.data ? (
+            <>
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/90 p-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold block">Addis Ababa Lodging Regulation Visitor Register</span>
+                  <span>{visitorRegisterQuery.data.regulatoryNotice}</span>
+                </div>
+                <span
+                  className={`px-3 py-1 rounded-full font-semibold shrink-0 ${
+                    visitorRegisterQuery.data.unmasked
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-slate-200 text-slate-800'
+                  }`}
+                >
+                  {visitorRegisterQuery.data.unmasked
+                    ? 'Full IDs (Unmasked — Audited)'
+                    : 'Masked IDs (Last 3 Visible)'}
+                </span>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
+                <div className="px-4 py-3 border-b border-slate-100 font-bold text-sm text-slate-900">
+                  Registered Primary & Companion Guests ({visitorRegisterQuery.data.totalRecords})
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <tr>
+                      <th className="px-4 py-2.5">Room</th>
+                      <th className="px-4 py-2.5">Guest Name</th>
+                      <th className="px-4 py-2.5">Role</th>
+                      <th className="px-4 py-2.5">Nationality</th>
+                      <th className="px-4 py-2.5">ID Type</th>
+                      <th className="px-4 py-2.5">ID Number</th>
+                      <th className="px-4 py-2.5">Arrival</th>
+                      <th className="px-4 py-2.5">Departure</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {visitorRegisterQuery.data.entries.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                          No registered stays overlapping the selected dates.
+                        </td>
+                      </tr>
+                    ) : (
+                      visitorRegisterQuery.data.entries.map((entry) => (
+                        <tr key={`${entry.reservationId}-${entry.guestId}`} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-2.5 font-semibold text-slate-900">
+                            {entry.roomNumber ? `Rm ${entry.roomNumber}` : 'Unassigned'}
+                          </td>
+                          <td className="px-4 py-2.5 font-medium">{entry.fullName}</td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                entry.isPrimary
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {entry.guestRole}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5">{entry.nationality ?? '—'}</td>
+                          <td className="px-4 py-2.5">{entry.idType ?? '—'}</td>
+                          <td className="px-4 py-2.5 font-mono text-slate-800">
+                            {entry.idNumber ?? '—'}
+                          </td>
+                          <td className="px-4 py-2.5">{entry.arrivalDate}</td>
+                          <td className="px-4 py-2.5">{entry.departureDate}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </>
           ) : null}
         </div>

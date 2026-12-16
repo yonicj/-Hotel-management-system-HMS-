@@ -15,6 +15,7 @@ router.get('/taxes', authorize(PERMISSIONS.REPORTS_READ), ctrl.getTaxReport);
 router.get('/cashier-shifts', authorize(PERMISSIONS.REPORTS_READ), ctrl.getCashierShiftsReport);
 router.get('/cash-counts', authorize(PERMISSIONS.REPORTS_READ), ctrl.getCashierShiftsReport);
 router.get('/balances', authorize(PERMISSIONS.REPORTS_READ), ctrl.getBalancesReport);
+router.get('/visitor-register', authorize(PERMISSIONS.REPORTS_READ), ctrl.getVisitorRegisterReport);
 
 // Legacy endpoints preserved for backwards compatibility
 router.get('/arrivals-departures', authorize(PERMISSIONS.REPORTS_READ), ctrl.getArrivalsDeparturesReport);

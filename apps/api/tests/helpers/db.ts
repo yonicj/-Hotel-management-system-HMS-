@@ -179,7 +179,10 @@ export async function seedTestBaseline(client: PrismaClient = defaultPrisma) {
     [
       ROLES.HOTEL_MANAGER,
       Object.values(PERMISSIONS).filter(
-        (p) => p !== PERMISSIONS.USERS_DELETE && p !== PERMISSIONS.BILLING_DELETE
+        (p) =>
+          p !== PERMISSIONS.USERS_DELETE &&
+          p !== PERMISSIONS.BILLING_DELETE &&
+          p !== PERMISSIONS.AUDIT_LOG_READ
       ),
     ],
     [
@@ -234,7 +237,6 @@ export async function seedTestBaseline(client: PrismaClient = defaultPrisma) {
         PERMISSIONS.NIGHT_AUDIT_CREATE,
         PERMISSIONS.RESERVATIONS_READ,
         PERMISSIONS.GUESTS_READ,
-        PERMISSIONS.AUDIT_LOG_READ,
         PERMISSIONS.MAINTENANCE_CREATE,
       ],
     ],

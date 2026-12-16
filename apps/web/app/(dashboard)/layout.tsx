@@ -27,6 +27,7 @@ import {
   Bell,
   KeyRound,
   ShoppingBag,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface NavItem {
@@ -141,6 +142,12 @@ const NAV_GROUPS: { groupName?: string; items: NavItem[] }[] = [
         href: '/reports',
         icon: BarChart3,
         perms: 'reports:read',
+      },
+      {
+        label: 'Audit Logs',
+        href: '/audit-logs',
+        icon: ShieldCheck,
+        perms: 'audit_logs:read',
       },
       {
         label: 'Settings',

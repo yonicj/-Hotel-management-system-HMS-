@@ -196,6 +196,34 @@ export interface BalancesReportResponse {
   postCheckoutBalances: BalanceItemRow[];
 }
 
+export interface VisitorRegisterEntry {
+  reservationId: string;
+  confirmationNumber: string;
+  reservationStatus: string;
+  guestId: string;
+  isPrimary: boolean;
+  guestRole: 'PRIMARY' | 'COMPANION';
+  fullName: string;
+  nationality: string | null;
+  idType: string | null;
+  idNumber: string | null;
+  idNumberMasked: boolean;
+  roomNumber: string | null;
+  arrivalDate: string;
+  departureDate: string;
+  actualCheckIn: string | null;
+  actualCheckOut: string | null;
+}
+
+export interface VisitorRegisterReportResponse {
+  from: string;
+  to: string;
+  unmasked: boolean;
+  regulatoryNotice: string;
+  totalRecords: number;
+  entries: VisitorRegisterEntry[];
+}
+
 export const createReportsApi = (client: AxiosInstance) => ({
   getOccupancy: async (params?: { from?: string; to?: string }): Promise<OccupancyReportResponse> => {
     const res = await client.get('/reports/occupancy', { params });
@@ -221,8 +249,21 @@ export const createReportsApi = (client: AxiosInstance) => ({
     const res = await client.get('/reports/balances');
     return res.data?.data ?? res.data;
   },
+  getVisitorRegister: async (params?: {
+    from?: string;
+    to?: string;
+  }): Promise<VisitorRegisterReportResponse> => {
+    const res = await client.get('/reports/visitor-register', { params });
+    return res.data?.data ?? res.data;
+  },
   exportCsv: async (
-    report: 'occupancy' | 'revenue' | 'tax' | 'cashier-shifts' | 'balances',
+    report:
+      | 'occupancy'
+      | 'revenue'
+      | 'tax'
+      | 'cashier-shifts'
+      | 'balances'
+      | 'visitor-register',
     params?: Record<string, string | undefined>
   ): Promise<string> => {
     const res = await client.get(`/reports/${report}`, {
